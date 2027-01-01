@@ -70,11 +70,11 @@ function RealCalendar() {
 
 function PaperCalendar() {
   const [delay, setDelay] = useState(2);
-  const [mode, setMode] = useState<"win" | "3" | "5" | "all">("win");
+  const [mode, setMode] = useState<"win" | "3" | "5">("win");
   const [wallet, setWallet] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [strict, setStrict] = useState(true);
-  const q = `calendar?delay=${delay}${wallet ? `&wallet=${wallet}` : mode === "all" ? "&pick=all" : mode === "win" ? "&pick=winners" : `&n=${mode}${strict ? "" : "&strict=0"}`}`;
+  const q = `calendar?delay=${delay}${wallet ? `&wallet=${wallet}` : mode === "win" ? "&pick=winners" : `&n=${mode}${strict ? "" : "&strict=0"}`}`;
   const api = useApi<Calendar>(q, 60000);
   const { data, error } = api;
   const { data: detail, error: detailError } = useApi<Calendar>(sel ? `${q}&date=${sel}` : null, 60000);
@@ -97,7 +97,7 @@ function PaperCalendar() {
           <h2>P&amp;L calendar</h2>
           <div className="sub">
             {wallet ? <>Every copy of {name(wallet)}.</> : win ? <>Wallets that made us money in the last 14 days.</>
-              : best_ ? <>Only our best {mode} wallets, picked fresh each morning.</> : <>Every wallet we watch.</>}
+              : <>Only our best {mode} wallets, picked fresh each morning.</>}
             {" "}Pick a day to see its trades.
           </div>
           <details className="about">
@@ -125,8 +125,7 @@ function PaperCalendar() {
             options={[
               { v: "win", label: "Best traders", title: "Wallets whose copies made us money over the last 14 days" },
               { v: "3", label: "Top 3", title: "Top 3 picked each morning from what was known then (no hindsight)" },
-              { v: "5", label: "Top 5", title: "Top 5 picked each morning from what was known then (no hindsight)" },
-              { v: "all", label: "Everyone" }]} />
+              { v: "5", label: "Top 5", title: "Top 5 picked each morning from what was known then (no hindsight)" }]} />
           <select value={wallet} onChange={(e) => setWallet(e.target.value)} aria-label="One wallet">
             <option value="">One wallet...</option>
             {(data?.wallets ?? []).map((w) => <option key={w.address} value={w.address}>{name(w.address)} ({usd(w.pnl_usd, true)})</option>)}

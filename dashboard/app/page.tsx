@@ -3,10 +3,12 @@ import Link from "next/link";
 import { useState } from "react";
 import LineChart, { mergeSeries } from "@/components/LineChart";
 import { Err, Hero, Mark, Seg, Stat, Table, Term, WalletName } from "@/components/ui";
-import { LiveFill, LivePosition, Point, SimPosition, useApi, useEvents, useWalletNames } from "@/lib/api";
+import { LiveFill, LivePosition, Point, Score, SimPosition, Wallet, useApi, useEvents, useWalletNames } from "@/lib/api";
 import { ago, num, pnlClass, short, sol, usd } from "@/lib/format";
 import { help } from "@/lib/glossary";
 import { useView } from "@/lib/view";
+import { VERDICT, copyOnly, copyTone, verdictCounts, verdictWhy } from "./wallets/score";
+import w from "./wallets/wallets.module.css";
 
 // Open trades come with how far to trust their price.
 type Marked = { mark_stale?: boolean };
@@ -121,11 +123,41 @@ function RealOverview() {
   );
 }
 
+// OnePerson lists what copying one trader, and nobody else, would have made. Most profit
+// first, with the verdict beside it: the top one may have had a single lucky coin.
+function OnePerson() {
+  const api = useApi<(Wallet & { scores?: Record<string, Record<string, Score>> })[]>("wallets", 60000);
+  const all = (api.data ?? []).flatMap((r) => {
+    const c = copyOnly(Object.values(r.scores ?? {}).map((x) => x["30"]));
+    return c ? [{ r, c }] : [];
+  });
+  const top = all.filter((x) => x.c.verdict !== "thin").sort((a, b) => b.c.pnl_usd - a.c.pnl_usd).slice(0, 5);
+  const good = all.filter((x) => x.c.verdict === "promising").length;
+  return (
+    <section className={w.best} aria-label="Profit per trader">
+      <Err {...api} />
+      {!api.data ? !api.error && <div className="empty">Loading...</div> : !all.length ? <p>No estimates yet. They appear after the next scoring run.</p> : <>
+        <h3>{good ? `${good} ${good === 1 ? "trader looks" : "traders look"} worth copying` : "Nobody is worth copying right now"}</h3>
+        <p className="sub">Most profit from copying one trader for 30 days, {usd(all[0].c.size_usd, false, 0)} a coin</p>
+        <ol>{top.map(({ r, c }) => (
+          <li key={r.address}>
+            <Link href={`/wallets/${r.address}`}><b>{r.label || short(r.address)}</b></Link>
+            <b className={copyTone(c)}>{usd(c.pnl_usd, true, 0)}</b>
+            <span className="sub" title={verdictWhy(c)}>
+              {VERDICT[c.verdict]}{c.verdict === "lucky" && `, ${usd(c.pnl_ex_best_usd, true, 0)} without it`}{c.days < 29.5 && `, ${num(c.days, 0)} days only`}
+            </span>
+          </li>))}</ol>
+        <p className="sub">Of {all.length} traders, {verdictCounts(all.map((x) => x.c))}. Estimates, after our delay and all fees.</p>
+        <Link href="/wallets" className="btn hero-link">See every trader</Link>
+      </>}
+    </section>
+  );
+}
+
 function PaperOverview() {
   const [delay, setDelay] = useState(2);
-  const [scope, setScope] = useState<"" | "all">("");
   const [execView, setExecView] = useState<"" | "paper" | "live">("");
-  const api = useApi<Overview>(`overview?delay=${delay}&scope=${scope}${execView ? `&mode=${execView}` : ""}`);
+  const api = useApi<Overview>(`overview?delay=${delay}${execView ? `&mode=${execView}` : ""}`);
   const { data, error, loading } = api;
   const { names } = useWalletNames();
   const shownExec = (execView || data?.exec_mode || "paper") as "paper" | "live";
@@ -135,8 +167,8 @@ function PaperOverview() {
   const counts = data?.wallet_counts ?? {};
   const live = counts.live ?? 0;
   const watching = (counts.bench ?? 0) + (counts.paused ?? 0);
-  // With no live wallets the API shows everyone we watch; reflect that in the toggle.
-  const effScope = ((data?.scope ?? scope) === "all" ? "all" : "") as "" | "all";
+  // With no live wallets the API adds up everyone we watch, a total nobody could earn.
+  const nobody = !!data && live === 0;
   const t = data?.today;
   return (
     <>
@@ -144,18 +176,17 @@ function PaperOverview() {
         <div>
           <h2>Overview</h2>
           <div className="sub">
-            Paper results: a $25 copy of every trade by {effScope === "all" ? "every wallet we watch" : "live wallets"}, copied {delay}s late, after fees and slippage.
-            {live === 0 && scope === "" && data && <> No wallets are live yet, so this shows everyone we watch.</>}
+            {nobody ? "Paper mode. No trader is being copied with real money."
+              : `Paper results: a $25 copy of every trade by live wallets, copied ${delay}s late, after fees and slippage.`}
           </div>
         </div>
-        <div className="row">
-          <Seg value={effScope} onChange={setScope} options={[
-            { v: "", label: "Live wallets", title: help("liveWallet") }, { v: "all", label: "All watched", title: help("watching") }]} />
+        {!nobody && <div className="row">
           <Seg value={delay} onChange={setDelay} options={[2, 10, 60].map((d) => ({ v: d, label: `+${d}s`, title: help("delay") }))} />
-        </div>
+        </div>}
       </div>
       <Err {...api} />
       {!data || !t ? !error && <div className="empty">Loading...</div> : <>
+      {nobody ? <OnePerson /> : <>
       <Hero label="Paper balance" value={usd(data.bankroll_usd + data.pnl.all)}>
         <Today t={t} what="copies" tz={tzName(t.tz) ?? t.tz} />
         <div className="sub">Started at {usd(data.bankroll_usd)}. Pretend money.</div>
@@ -184,8 +215,9 @@ function PaperOverview() {
       <div className="grid stats">
         <Stat label="Open right now" help={help("open")} value={usd(t.open_usd, true)} tone={t.open_usd} hint={openHint(t, t.open > 1 ? "copies" : "copy")} />
         <Stat label="Last 7 days" value={usd(data.pnl.week, true)} tone={data.pnl.week} hint="closed + open" />
-        <Stat label="Wallets" value={<>{watching} <span className="unit">watching</span></>} hint={live ? `${live} live` : <Link href="/wallets" className="link">none live yet, see ranking</Link>} />
+        <Stat label="Wallets" value={<>{watching} <span className="unit">watching</span></>} hint={`${live} live`} />
       </div>
+      </>}
       <div className="grid two" style={{ marginTop: 24 }}>
         <div className="card">
           <h3>Open paper copies ({data?.open_positions?.length ?? 0})</h3>
