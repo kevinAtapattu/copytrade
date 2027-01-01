@@ -3,7 +3,9 @@ package history
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -168,5 +170,28 @@ func TestShortEventHasNoQuote(t *testing.T) {
 	got, err := DecodeEvent(EncodeEvent(e)[8:])
 	if err != nil || got != e || got.QuoteMint != "" || got.QuoteAmount != 0 {
 		t.Fatalf("got %+v err %v", got, err)
+	}
+}
+
+// Some sells on curves priced in another token say they moved the largest uint64.
+func TestQuoteAmountPlaceholder(t *testing.T) {
+	// 1000 quote against 1e9 tokens: selling 250e6 takes 200 out.
+	e := Event{VQuote: 800, VTokens: 1.25e9, TokenAmount: 250e6}
+	if got := e.amountFromReserves(); got != 200 {
+		t.Fatalf("sell %v", got)
+	}
+	// Buying them back puts 200 in.
+	e = Event{VQuote: 1000, VTokens: 1e9, TokenAmount: 250e6, IsBuy: true}
+	if got := e.amountFromReserves(); got != 200 {
+		t.Fatalf("buy %v", got)
+	}
+	body := make([]byte, ixNameAt+4+quoteMintOff+32+24)
+	copy(body, EncodeEvent(Event{Mint: mint, User: mint, TokenAmount: 250, VTokens: 1250})[8:])
+	at := ixNameAt + 4 + quoteMintOff
+	body[at] = 1
+	binary.LittleEndian.PutUint64(body[at+32:], math.MaxUint64)
+	binary.LittleEndian.PutUint64(body[at+40:], 800e9)
+	if got, err := DecodeEvent(body); err != nil || got.QuoteAmount != 200 || got.Trade("s", time.Time{}).SolAmount != 200 {
+		t.Fatalf("decoded %+v %v", got, err)
 	}
 }

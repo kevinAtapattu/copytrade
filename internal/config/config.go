@@ -104,7 +104,7 @@ type Config struct {
 	ExecMaxAttempts       int
 	ExecBuyMaxLag         time.Duration
 	PumpPortalTradeURL    string
-	JupiterURL            string // builds buys on graduated tokens; "" = PumpPortal for all
+	JupiterURL            string // swaps PumpPortal can't do, and SOL rates of quote tokens
 	PumpPortalLocalFeePct float64
 
 	// Alerts

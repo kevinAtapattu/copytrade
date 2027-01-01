@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -69,5 +70,12 @@ func TestNullTransactionIsNotFound(t *testing.T) {
 			t.Errorf("GetTxEvents: %v", err)
 		}
 		srv.Close()
+	}
+}
+
+func TestConnectionErrorHidesTheURL(t *testing.T) {
+	err := postJSONRPC(context.Background(), http.DefaultClient, "http://127.0.0.1:1/?api-key=SECRET", "getSlot", nil, nil)
+	if err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Fatal(err)
 	}
 }

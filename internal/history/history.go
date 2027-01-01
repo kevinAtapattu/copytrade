@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,19 @@ type Event struct {
 	QuoteMint   string
 	QuoteAmount float64
 	VQuote      float64
+}
+
+// amountFromReserves is what the trade moved on the quote side, from constant product and
+// the reserves it left.
+func (e Event) amountFromReserves() float64 {
+	before := e.VTokens - e.TokenAmount
+	if e.IsBuy {
+		before = e.VTokens + e.TokenAmount
+	}
+	if before <= 0 {
+		return 0
+	}
+	return e.VQuote * e.TokenAmount / before
 }
 
 // Trade is the event as a curve trade. A coin priced in another token has its QuoteMint
@@ -99,6 +113,9 @@ func DecodeEvent(b []byte) (Event, error) {
 		if n <= 64 && len(b) >= q+32+3*8 {
 			e.QuoteAmount = float64(u(q+32)) / 1e9
 			e.VQuote = float64(u(q+40)) / 1e9
+			if u(q+32) == math.MaxUint64 { // some sells carry this placeholder
+				e.QuoteAmount = e.amountFromReserves()
+			}
 			for _, c := range b[q : q+32] {
 				if c != 0 {
 					e.QuoteMint = base58.Encode(b[q : q+32])
