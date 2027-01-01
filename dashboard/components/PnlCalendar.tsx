@@ -23,7 +23,9 @@ const key = (y: number, m: number, d: number) => `${y}-${pad(m + 1)}-${pad(d)}`;
 // those stale attributes.
 export function useMonth(today: string, days: Day[] | undefined) {
   const [month, setMonth] = useState<{ y: number; m: number } | null>(null);
-  const cur = month ?? { y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 };
+  const at = (d: string) => ({ y: Number(d.slice(0, 4)), m: Number(d.slice(5, 7)) - 1 });
+  // Opens on the last month with results, so a new month doesn't look like missing data.
+  const cur = month ?? at(days?.at(-1)?.date ?? today);
   const prefix = `${cur.y}-${pad(cur.m + 1)}`;
   const monthDays = (days ?? []).filter((d) => d.date.startsWith(prefix));
   const step = (n: number) => {
@@ -31,7 +33,7 @@ export function useMonth(today: string, days: Day[] | undefined) {
     setMonth({ y: d.getUTCFullYear(), m: d.getUTCMonth() });
   };
   const name = new Date(Date.UTC(cur.y, cur.m, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-  return { cur, name, monthDays, step, moved: prefix !== today.slice(0, 7), last: prefix >= today.slice(0, 7), reset: () => setMonth(null) };
+  return { cur, name, monthDays, step, moved: prefix !== today.slice(0, 7), last: prefix >= today.slice(0, 7), reset: () => setMonth(at(today)) };
 }
 
 export function monthTotals(monthDays: Day[]) {
@@ -224,7 +226,7 @@ export function tint(pnl: number, maxAbs: number) {
 export function compact(n: number) {
   const a = Math.abs(n);
   if (a < 0.005) return "0";
-  return `${n < 0 ? "-" : "+"}${a >= 9950 ? `${Math.round(a / 1000)}k` : a >= 999.5 ? `${(a / 1000).toFixed(1)}k` : a >= 9.95 ? Math.round(a) : a >= 0.995 ? a.toFixed(1) : a.toFixed(2)}`;
+  return `${n < 0 ? "-" : "+"}${a >= 999500 ? `${(a / 1e6).toFixed(1)}M` : a >= 9950 ? `${Math.round(a / 1000)}k` : a >= 999.5 ? `${(a / 1000).toFixed(1)}k` : a >= 9.95 ? Math.round(a) : a >= 0.995 ? a.toFixed(1) : a.toFixed(2)}`;
 }
 
 export function Chevron({ d }: { d: string }) {
