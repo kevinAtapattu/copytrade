@@ -49,7 +49,7 @@ func TestRates(t *testing.T) {
 		t.Fatalf("stored %+v", qs)
 	}
 	// Jupiter down: the last rate holds for half an hour, and we ask again only after a pause.
-	m.err, now = errors.New("down"), now.Add(6*time.Minute)
+	m.err, now = errors.New("down"), now.Add(16*time.Minute)
 	for range 2 {
 		if v, ok := r.Rate(ctx, "Q"); !ok || v == 0 || m.calls != 3 {
 			t.Fatal(v, ok, m.calls)
@@ -68,7 +68,7 @@ func TestRates(t *testing.T) {
 	if _, ok := r.Rate(ctx, "Q"); !ok {
 		t.Fatal("no rate once Jupiter is back")
 	}
-	m.err, now = fmt.Errorf("quote: %w", jupiter.ErrNoRoute), now.Add(6*time.Minute)
+	m.err, now = fmt.Errorf("quote: %w", jupiter.ErrNoRoute), now.Add(16*time.Minute)
 	if _, ok := r.Rate(ctx, "Q"); ok {
 		t.Fatal("a token without a route was priced")
 	}
