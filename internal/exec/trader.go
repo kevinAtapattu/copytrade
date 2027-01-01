@@ -44,6 +44,16 @@ type Order struct {
 	At      time.Time // event time (paper fills use this)
 	// Deadline (buys): give up if the buy can't land by then. Zero = no limit.
 	Deadline time.Time
+	// RefPrice (buys) is the SOL per token they paid, for MaxPremiumPct. 0 uses State.
+	RefPrice float64
+	// ID and Key are required when Live has a Journal. ID names this order and is
+	// sent at most once; only one order per Key can be unresolved at a time.
+	ID, Key string
+	// Meta is saved with the order, for whatever the caller needs after a crash.
+	Meta json.RawMessage
+	// Abort (buys) is asked right before each new tx is sent. An error stops the
+	// order with nothing more sent. nil = never.
+	Abort func() error
 }
 
 type Trader interface {
@@ -90,6 +100,9 @@ type Live struct {
 	MaxAttempts int
 	HTTP        *http.Client
 	ConfirmWait time.Duration
+	// MaxPremiumPct skips a buy that would pay more than this much over RefPrice. 0 = off.
+	MaxPremiumPct float64
+	Journal       *Journal // nil = orders don't survive a crash and aren't deduplicated
 }
 
 func (l *Live) Mode() string { return "live" }
@@ -181,6 +194,16 @@ func (l *Live) buildJupiter(ctx context.Context, o Order, owner string) (*solana
 	if err != nil {
 		return nil, fmt.Errorf("jupiter quote: %w", err)
 	}
+	if l.MaxPremiumPct > 0 {
+		var qr struct {
+			OutAmount string `json:"outAmount"`
+		}
+		_ = json.Unmarshal(quote, &qr)
+		out, _ := strconv.ParseFloat(qr.OutAmount, 64) // pump.fun tokens have 6 decimals
+		if err := l.checkPremium(o, out/1e6); err != nil {
+			return nil, err
+		}
+	}
 	body, _ := json.Marshal(map[string]any{"quoteResponse": json.RawMessage(quote), "userPublicKey": owner, "wrapAndUnwrapSol": true,
 		"dynamicComputeUnitLimit": true, "prioritizationFeeLamports": map[string]any{"priorityLevelWithMaxLamports": map[string]any{
 			"maxLamports": int64(l.PriorityFee * solana.LamportsPerSol), "priorityLevel": "veryHigh"}}})
@@ -218,6 +241,58 @@ func (l *Live) call(ctx context.Context, method, u string, body []byte) ([]byte,
 	return data, nil
 }
 
+// checkPremium refuses a buy whose SolIn now gets so few tokens that it pays more
+// than MaxPremiumPct over what they paid.
+func (l *Live) checkPremium(o Order, tokens float64) error {
+	ref := o.RefPrice
+	if ref <= 0 {
+		ref = o.State.Price()
+	}
+	if ref <= 0 || !(tokens > 0) {
+		return &fatalErr{errors.New("buy not sent: can't compare its price with theirs")}
+	}
+	if p := (o.SolIn/tokens/ref - 1) * 100; p > l.MaxPremiumPct {
+		return &fatalErr{fmt.Errorf("buy not sent: price is %.1f%% over theirs (limit %.0f%%)", p, l.MaxPremiumPct)}
+	}
+	return nil
+}
+
+// checkCurvePremium is checkPremium against the bonding curve as it is now.
+// Jupiter buys are checked on their quote instead.
+func (l *Live) checkCurvePremium(ctx context.Context, o Order) error {
+	if o.State.AMM {
+		return &fatalErr{errors.New("buy not sent: no PumpSwap price to check without Jupiter")}
+	}
+	addr, err := curve.DeriveBondingCurve(o.Mint)
+	if err != nil {
+		return err
+	}
+	datas, err := l.RPC.GetMultipleAccounts(ctx, []string{addr})
+	if err != nil {
+		return fmt.Errorf("buy not sent, curve price: %w", err)
+	}
+	acc, err := curve.ParseAccount(datas[0])
+	if err != nil {
+		return fmt.Errorf("buy not sent, curve price: %w", err)
+	}
+	if acc.Complete || acc.QuoteMint != "" {
+		return &fatalErr{errors.New("buy not sent: no longer on a SOL bonding curve")}
+	}
+	tokens, _, err := acc.State.BuyOut(o.SolIn)
+	if err != nil {
+		return fmt.Errorf("buy not sent, curve price: %w", err)
+	}
+	return l.checkPremium(o, tokens)
+}
+
+// refused means the node turned the tx down before passing it on (bad params or
+// signature). Any other error, "already processed" or "node is behind" included,
+// can come from a tx that still lands.
+func refused(err error) bool {
+	var rej *solana.RPCError
+	return errors.As(err, &rej) && (rej.Code == -32602 || rej.Code == -32003)
+}
+
 // send hands the signed tx to the network and returns the Jito bundle id, if any.
 // A bundle's tx also goes through our RPC: it is the same signed tx, so it lands
 // at most once, and it can still land when Jito drops the bundle or the leader
@@ -238,14 +313,59 @@ func (l *Live) send(ctx context.Context, tx *solana.Tx, jito bool) (string, erro
 	<-done
 	if jitoErr != nil {
 		slog.Warn("jito bundle not accepted, sent through RPC only", "err", jitoErr)
+		if refused(rpcErr) && !refused(jitoErr) {
+			return "", fmt.Errorf("jito may have the tx: %v (rpc: %v)", jitoErr, rpcErr) // not wrapped: not a refusal
+		}
 		return "", rpcErr
 	}
 	return id, nil
 }
 
 // Execute retries with a freshly built tx. A retry is only sent once the previous
-// tx has failed on-chain or its blockhash has expired, so we never double-fill.
+// tx has failed on-chain or can no longer land, so we never double-fill. An
+// ErrUncertain error means the tx may have traded: see Resolve.
 func (l *Live) Execute(ctx context.Context, o Order) (Result, error) {
+	if l.Journal == nil {
+		return l.execute(ctx, o)
+	}
+	if err := l.Journal.claim(o.ID, o.Key, false); err != nil {
+		return Result{}, err
+	}
+	defer l.Journal.release(o.ID)
+	res, err := l.execute(ctx, o)
+	l.Journal.settle(ctx, o.ID, res, err)
+	return res, err
+}
+
+// Resolve finds out what happened to an unfinished journaled order. It never
+// sends anything. No error: it traded, and Result is the fill. ErrUncertain: still
+// unknown, ask again later. ErrUnresolved: it is running now. Any other error: it
+// never traded. It can take a few minutes.
+func (l *Live) Resolve(ctx context.Context, id string) (Result, error) {
+	e, ok := l.Journal.get(id)
+	if !ok {
+		return Result{}, fmt.Errorf("order %s is not in the journal", id)
+	}
+	if e.State != EntryPending {
+		return e.Result, nil
+	}
+	if err := l.Journal.claim(id, e.Key, true); err != nil {
+		return Result{}, err
+	}
+	defer l.Journal.release(id)
+	res := Result{Signature: e.Signature}
+	landed, err := l.confirm(ctx, e.Signature, e.Blockhash, time.Millisecond, nil)
+	switch {
+	case err == nil && landed:
+		res, err = l.fill(ctx, e.Signature, e.Mint, e.Side)
+	case err == nil:
+		err = errors.New("never landed")
+	}
+	l.Journal.settle(ctx, id, res, err)
+	return res, err
+}
+
+func (l *Live) execute(ctx context.Context, o Order) (Result, error) {
 	var lastErr error
 	var lastSig string // kept on failure so the order can be looked up on-chain
 	attempts := max(l.MaxAttempts, 1)
@@ -273,7 +393,10 @@ func (l *Live) Execute(ctx context.Context, o Order) (Result, error) {
 	return Result{Attempts: attempts, Signature: lastSig}, lastErr
 }
 
+// fatalErr ends an order without another attempt.
 type fatalErr struct{ error }
+
+func (e *fatalErr) Unwrap() error { return e.error }
 
 // ErrTooLate means a buy was given up because it could no longer land in time.
 var ErrTooLate = errors.New("too late")
@@ -307,14 +430,27 @@ func (l *Live) once(ctx context.Context, o Order) (Result, error) {
 	} else {
 		close(bhDone)
 	}
+	premium := make(chan error, 1)
+	if o.Side == "buy" && l.MaxPremiumPct > 0 && !l.jupiter(o) {
+		go func() { premium <- l.checkCurvePremium(ctx, o) }()
+	} else {
+		premium <- nil
+	}
 	tx, jito, err := l.build(ctx, o, l.Key.PublicBase58())
 	<-bhDone
+	premiumErr := <-premium
 	if err != nil {
 		return Result{}, err
 	}
 	if bhErr != nil {
 		// Without it the tx could land up to a minute late: don't send at all.
 		return Result{}, fmt.Errorf("no short-lived blockhash, buy not sent so it can't land late: %w", bhErr)
+	}
+	if premiumErr != nil {
+		return Result{}, premiumErr
+	}
+	if err := l.checkTx(tx, o, l.Key.PublicBase58()); err != nil {
+		return Result{}, &fatalErr{fmt.Errorf("built tx refused, not signed: %w", err)}
 	}
 	if bh != "" {
 		if err := tx.SetBlockhash(bh); err != nil {
@@ -328,13 +464,23 @@ func (l *Live) once(ctx context.Context, o Order) (Result, error) {
 		return Result{}, &fatalErr{err}
 	}
 	sig := tx.Signature()
+	if l.Journal != nil {
+		if err := l.Journal.begin(ctx, Entry{ID: o.ID, Key: o.Key, Mint: o.Mint, Side: o.Side, Meta: o.Meta, Signature: sig,
+			Blockhash: tx.BlockhashBase58(), SentAt: time.Now()}); err != nil {
+			return Result{}, &fatalErr{err}
+		}
+	}
+	if o.Side == "buy" && o.Abort != nil {
+		if err := o.Abort(); err != nil {
+			return Result{}, &fatalErr{fmt.Errorf("buy not sent: %w", err)}
+		}
+	}
 	bundle, err := l.send(ctx, tx, jito)
 	if err != nil {
-		var rej *solana.RPCError
-		if errors.As(err, &rej) {
-			return Result{Signature: sig}, err // node definitely rejected it: safe to rebuild now
+		if refused(err) {
+			return Result{Signature: sig}, err // safe to rebuild now
 		}
-		// Transport error: the tx may still have been forwarded. Wait until it
+		// Anything else: the tx may still have been forwarded. Wait until it
 		// lands or its blockhash expires before allowing a retry.
 		slog.Warn("send failed, waiting for landing or expiry before retry", "sig", sig, "err", err)
 	}
@@ -362,18 +508,34 @@ func (l *Live) once(ctx context.Context, o Order) (Result, error) {
 		}
 		return Result{Signature: sig}, errors.New(msg)
 	}
-	bc, err := l.RPC.GetBalanceChange(ctx, sig, l.Key.PublicBase58(), o.Mint)
-	if err != nil {
-		// Landed but unreadable: do not retry (that would double the trade).
-		return Result{Signature: sig, FilledAt: time.Now()}, &fatalErr{fmt.Errorf("confirmed but could not read fill: %w", err)}
+	return l.fill(ctx, sig, o.Mint, o.Side)
+}
+
+var fillWait = 20 * time.Second // how long a confirmed tx may take to be readable
+
+// fill reads what a confirmed tx did to our balances.
+func (l *Live) fill(ctx context.Context, sig, mint, side string) (Result, error) {
+	r := Result{Signature: sig, FilledAt: time.Now()}
+	for deadline := time.Now().Add(fillWait); ; {
+		bc, err := l.RPC.GetBalanceChange(ctx, sig, l.Key.PublicBase58(), mint)
+		if err == nil {
+			r.FeesSol = bc.FeeSol
+			if side == "buy" {
+				r.SolAmount, r.Tokens = -bc.SolDelta, bc.TokenDelta
+			} else {
+				r.SolAmount, r.Tokens = bc.SolDelta, -bc.TokenDelta
+			}
+			return r, nil
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			// Landed but unreadable: do not retry (that would double the trade).
+			return r, &fatalErr{fmt.Errorf("%w: confirmed but could not read fill: %w", ErrUncertain, err)}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	r := Result{Signature: sig, FeesSol: bc.FeeSol, FilledAt: time.Now()}
-	if o.Side == "buy" {
-		r.SolAmount, r.Tokens = -bc.SolDelta, bc.TokenDelta
-	} else {
-		r.SolAmount, r.Tokens = bc.SolDelta, -bc.TokenDelta
-	}
-	return r, nil
 }
 
 // DryRun builds the exact transaction Execute would send for o and simulates it
@@ -390,6 +552,9 @@ func (l *Live) DryRun(ctx context.Context, o Order, as string) (solana.SimResult
 	tx, _, err := l.build(ctx, o, owner)
 	if err != nil {
 		return solana.SimResult{}, err
+	}
+	if err := l.checkTx(tx, o, owner); err != nil {
+		return solana.SimResult{}, fmt.Errorf("built tx refused: %w", err)
 	}
 	if n := blocksLeft(o, time.Now()); n > 0 && as == "" { // a deadline: use the expiring blockhash, as Execute does
 		bh, err := l.RPC.BlockhashExpiringIn(ctx, n)
@@ -408,46 +573,65 @@ func (l *Live) DryRun(ctx context.Context, o Order, as string) (solana.SimResult
 	return l.RPC.SimulateTransaction(ctx, tx.Raw, as == "")
 }
 
-// confirm polls until the tx is confirmed (true), failed on-chain (error), or
-// its blockhash is no longer valid and it never landed (false).
+// confirm polls until the tx is confirmed (true), failed on-chain (error), or can
+// no longer land and never did (false). If it can't tell, the error is ErrUncertain.
 func (l *Live) confirm(ctx context.Context, sig, blockhash string, wait time.Duration, resend func()) (bool, error) {
 	if wait <= 0 {
 		wait = 30 * time.Second
 	}
 	deadline := time.Now().Add(wait)
 	lastSend := time.Now()
+	var known uint64 // a finalized block from this slot on knows our blockhash
 	for {
-		st, err := l.RPC.SignatureStatus(ctx, sig)
-		if err == nil && st.Found {
-			if st.Err != "" {
-				return false, fmt.Errorf("tx failed on-chain: %s", st.Err)
+		st, err := l.RPC.SignatureStatus(ctx, sig, false)
+		if err == nil {
+			if known == 0 && st.Slot > 0 {
+				known = st.Slot + 10 // the builder's node can be a few slots ahead of ours
 			}
-			if st.ConfirmationStatus == "confirmed" || st.ConfirmationStatus == "finalized" {
-				return true, nil
+			if settled(st) {
+				return landed(st)
 			}
-		} else if resend != nil && time.Since(lastSend) >= time.Second && time.Now().Before(deadline) {
+		}
+		if (err != nil || !st.Found) && resend != nil && time.Since(lastSend) >= time.Second && time.Now().Before(deadline) {
 			resend()
 			lastSend = time.Now()
 		}
-		if time.Now().After(deadline) {
-			valid, verr := l.RPC.IsBlockhashValid(ctx, blockhash)
-			if verr == nil && !valid {
-				// One last status check: it may have landed right at expiry.
-				if st, err := l.RPC.SignatureStatus(ctx, sig); err == nil && st.Found && st.Err == "" {
-					return true, nil
+		if err == nil && !st.Found && time.Now().After(deadline) {
+			// It never landed only if the blockhash is dead on the finalized chain and a
+			// node at least that far along, searching its history, doesn't know the tx.
+			expired, slot, err := l.RPC.BlockhashExpired(ctx, blockhash)
+			if err == nil && expired && slot >= known {
+				if st, err := l.RPC.SignatureStatus(ctx, sig, true); err == nil && st.Slot >= slot {
+					if !st.Found {
+						return false, nil
+					}
+					if settled(st) {
+						return landed(st)
+					}
 				}
-				return false, nil
 			}
-			if time.Now().After(deadline.Add(2 * time.Minute)) {
-				return false, &fatalErr{errors.New("confirmation timed out; not retrying to avoid a double fill")}
-			}
+		}
+		if time.Now().After(deadline.Add(2 * time.Minute)) {
+			return false, &fatalErr{fmt.Errorf("%w: confirmation timed out; not retrying to avoid a double fill", ErrUncertain)}
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return false, &fatalErr{fmt.Errorf("%w: confirmation timed out: %w", ErrUncertain, ctx.Err())}
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// settled: the status, success or failure, is past being dropped with a fork.
+func settled(st solana.SigStatus) bool {
+	return st.Found && (st.ConfirmationStatus == "confirmed" || st.ConfirmationStatus == "finalized")
+}
+
+func landed(st solana.SigStatus) (bool, error) {
+	if st.Err != "" {
+		return false, fmt.Errorf("tx failed on-chain: %s", st.Err)
+	}
+	return true, nil
 }
 
 func round(f float64, d int) float64 {
