@@ -91,7 +91,7 @@ func setup(t *testing.T, limit int, sigs ...solana.SigInfo) (*fakeRPC, *Budget, 
 	rpc := solana.NewRPC(srv.URL + "/?api-key=SECRET")
 	rpc.Client.Transport = b
 	var saved []model.Trade
-	return f, b, &Scanner{Chain: rpc, MaxPages: 2, Save: func(ts []model.Trade) error {
+	return f, b, &Scanner{Chain: rpc, MaxPages: 2, Save: func(_ string, ts []model.Trade) error {
 		saved = append(saved, ts...)
 		return nil
 	}}, &saved
@@ -138,6 +138,24 @@ func TestScanCallCap(t *testing.T) {
 	}
 	if n := f.hits["getTransaction"] + f.hits["getSignaturesForAddress"]; n != 4 || b.Used != 4 {
 		t.Fatalf("sent %d requests, counted %d", n, b.Used)
+	}
+}
+
+// Txs without trades are remembered too, so a capped scan gets further each run.
+func TestScanCallCapResumes(t *testing.T) {
+	_, b, s, _ := setup(t, 0, sig("send1", time.Hour), sig("send2", 2*time.Hour), sig("gone", 3*time.Hour), sig("buy", 4*time.Hour))
+	known, trades := map[string]bool{}, 0
+	s.Save = func(sig string, ts []model.Trade) error {
+		known[sig] = true
+		trades += len(ts)
+		return nil
+	}
+	for range 2 {
+		b.Limit = b.Used + 4
+		scan(t, s, known)
+	}
+	if trades != 1 || len(known) != 3 || known["gone"] {
+		t.Fatalf("trades %d, known %v", trades, known)
 	}
 }
 

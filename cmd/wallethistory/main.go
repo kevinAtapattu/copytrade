@@ -1,8 +1,8 @@
 // Command wallethistory backfills live, bench and archived watchlist wallets'
 // recent pump.fun and PumpSwap trades from the chain into history_trades, and
 // records how far back it got in history_coverage. It only reads the chain and never writes the
-// tables the simulator, scorer or executor use. Trades already stored are
-// skipped, so a capped run can be repeated to get further.
+// tables the simulator, scorer or executor use. Transactions a run has read are
+// skipped by the next, so a capped run can be repeated to get further.
 //
 //	go run ./cmd/wallethistory [-days 30] [-max-calls 10000] [-max-pages 10] [-rps 2] [-wallet ADDR]
 package main
@@ -69,8 +69,7 @@ func main() {
 	rpc := solana.NewRPC(c.SolanaRPCURL)
 	rpc.RPS = *rps
 	rpc.Client.Transport = budget
-	scan := &wallethistory.Scanner{Chain: rpc, MaxPages: *maxPages,
-		Save: func(ts []model.Trade) error { return st.SaveTrades(dbCtx, ts) }}
+	scan := &wallethistory.Scanner{Chain: rpc, MaxPages: *maxPages}
 
 	since := time.Now().UTC().Add(-time.Duration(*days * 24 * float64(time.Hour)))
 	fmt.Printf("%d wallets (live %d, bench %d, archived %d), back to %s, at most %d RPC calls\n",
@@ -82,13 +81,14 @@ func main() {
 			missing = append(missing, w.Address+" not scanned: interrupted")
 			continue
 		}
-		known, err := st.Known(dbCtx, w.Address, since)
+		known, err := st.Known(dbCtx, w.Address)
 		if err != nil {
-			log.Fatal("stored trades (history_trades needs migration 005): ", err)
+			log.Fatal("scanned transactions (history_scanned needs migration 007): ", err)
 		}
 		// What quiet wallets leave unused goes to the ones after them.
 		start := budget.Used
 		budget.Limit = start + (*maxCalls-start)/(len(wallets)-i)
+		scan.Save = func(sig string, ts []model.Trade) error { return st.SaveTx(dbCtx, w.Address, sig, ts) }
 		cov, err := scan.Scan(ctx, w.Address, since, known)
 		if err != nil {
 			log.Fatal("save trades: ", err)
@@ -106,7 +106,7 @@ func main() {
 		if cov.CoveredFrom != nil {
 			from = cov.CoveredFrom.Format(time.RFC3339)
 		}
-		fmt.Printf("%s %s %s from=%s new_trades=%d known_txs=%d signatures=%d tx_errors=%d calls=%d stop=%q\n",
+		fmt.Printf("%s %s %s from=%s trades_read=%d known_txs=%d signatures=%d tx_errors=%d calls=%d stop=%q\n",
 			w.Address, w.Group, state, from, cov.Trades, len(known), cov.Signatures, cov.TxErrors, cov.RPCCalls, cov.StopReason)
 		switch {
 		case cov.StopReason != "":
@@ -117,7 +117,7 @@ func main() {
 			missing = append(missing, w.Address+" fully scanned, no trades found")
 		}
 	}
-	fmt.Printf("complete %d/%d wallets, %d new trades, %d/%d RPC calls\n", complete, len(wallets), trades, budget.Used, *maxCalls)
+	fmt.Printf("complete %d/%d wallets, %d trades read, %d/%d RPC calls\n", complete, len(wallets), trades, budget.Used, *maxCalls)
 	if len(missing) > 0 {
 		fmt.Printf("missing or empty (%d):\n  %s\n", len(missing), strings.Join(missing, "\n  "))
 	}

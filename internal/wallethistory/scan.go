@@ -61,14 +61,14 @@ const (
 type Scanner struct {
 	Chain    source.ChainReader
 	MaxPages int // getSignaturesForAddress pages of 1000 per wallet
-	// Save stores one tx's trades. An error ends the scan.
-	Save func([]model.Trade) error
+	// Save stores one fully read tx and its trades, often none. An error ends the scan.
+	Save func(sig string, ts []model.Trade) error
 
 	pools map[string][]byte // pool accounts, kept for the whole run
 }
 
-// Scan reads wallet's trades since the given time. known holds base tx signatures
-// already stored, which are not fetched again. The error is a Save failure; RPC
+// Scan reads wallet's trades since the given time. known holds signatures
+// of txs already read, which are not fetched again. The error is a Save failure; RPC
 // trouble is reported in the Coverage.
 func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, known map[string]bool) (Coverage, error) {
 	cov := Coverage{Wallet: wallet, RunAt: time.Now().UTC(), RequestedFrom: since}
@@ -103,6 +103,10 @@ func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, know
 				switch {
 				case err == nil:
 					errorRun = 0
+					if err := s.Save(si.Signature, trades); err != nil {
+						return cov, err
+					}
+					cov.Trades += len(trades)
 				case errors.Is(err, ErrCallCap) || ctx.Err() != nil:
 					return stop(err)
 				default:
@@ -110,12 +114,6 @@ func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, know
 					if errorRun++; errorRun == maxErrorRun {
 						return stop(err)
 					}
-				}
-				if len(trades) > 0 {
-					if err := s.Save(trades); err != nil {
-						return cov, err
-					}
-					cov.Trades += len(trades)
 				}
 			}
 			cov.Signatures++

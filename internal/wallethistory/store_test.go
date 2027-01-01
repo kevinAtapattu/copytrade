@@ -34,7 +34,7 @@ func TestPostgres(t *testing.T) {
 	exec("CREATE SCHEMA " + schema)
 	defer exec("DROP SCHEMA " + schema + " CASCADE")
 	exec("SET search_path TO " + schema)
-	for _, name := range []string{"001_init.sql", "005_history_trades.sql", "006_history_coverage.sql"} {
+	for _, name := range []string{"001_init.sql", "005_history_trades.sql", "006_history_coverage.sql", "007_history_scanned.sql"} {
 		b, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -50,12 +50,16 @@ func TestPostgres(t *testing.T) {
 	at := time.Now().UTC()
 	tr := model.Trade{Signature: "old#a1", Trader: "L", Mint: "M", Side: model.SideBuy, SolAmount: 1, TokenAmount: 2, Pool: "pump", ReceivedAt: at}
 	for range 2 { // repeat is a no-op
-		if err := st.SaveTrades(ctx, []model.Trade{tr}); err != nil {
+		if err := st.SaveTx(ctx, "L", "old", []model.Trade{tr}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	known, err := st.Known(ctx, "L", at.Add(-time.Hour))
-	if err != nil || len(known) != 2 || !known["tracked"] || !known["old"] {
+	if err := st.SaveTx(ctx, "L", "transfer", nil); err != nil {
+		t.Fatal(err)
+	}
+	// A tracked trade does not mean its whole tx was read.
+	known, err := st.Known(ctx, "L")
+	if err != nil || len(known) != 2 || !known["transfer"] || !known["old"] {
 		t.Fatalf("known %v, %v", known, err)
 	}
 	if err := st.SaveCoverage(ctx, Coverage{Wallet: "L", RunAt: at, RequestedFrom: at, StopReason: "call cap"}); err != nil {
