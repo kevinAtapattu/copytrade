@@ -4,7 +4,12 @@
 // tables the simulator, scorer or executor use. Transactions a run has read are
 // skipped by the next, so a capped run can be repeated to get further.
 //
-//	go run ./cmd/wallethistory [-days 30] [-max-calls 10000] [-max-pages 10] [-rps 2] [-wallet ADDR]
+// -bulk needs Helius: it reads up to 1000 full transactions per request, and continues
+// where the wallet's last bulk scan stopped. Coverage of a -transfers-only scan is
+// limited to transactions that moved a token of the wallet.
+//
+//	go run ./cmd/wallethistory [-days 30] [-max-calls 10000] [-max-pages 10] [-rps 2] [-wallet ADDR] [-groups live,bench]
+//	go run ./cmd/wallethistory -bulk [-transfers-only] [-max-credits 20000] [-resume=false] [-days, -max-pages, -rps, -wallet, -groups as above]
 package main
 
 import (
@@ -30,13 +35,27 @@ import (
 
 func main() {
 	days := flag.Float64("days", 30, "how far back to read")
-	maxCalls := flag.Int("max-calls", 10000, "RPC requests for the whole run, retries included, shared evenly between wallets")
-	maxPages := flag.Int("max-pages", 10, "signature pages of 1000 per wallet")
+	maxCalls := flag.Int("max-calls", 10000, "RPC requests for the whole run, retries included, shared evenly between wallets (not with -bulk)")
+	maxPages := flag.Int("max-pages", 10, "pages of up to 1000 signatures, or transactions with -bulk, per wallet")
 	rps := flag.Float64("rps", 2, "RPC calls per second")
 	only := flag.String("wallet", "", "scan one of the listed wallets instead of all")
+	groupList := flag.String("groups", "live,bench,archived", "wallet groups to scan")
+	bulk := flag.Bool("bulk", false, "read full transactions in bulk with Helius's getTransactionsForAddress")
+	transfersOnly := flag.Bool("transfers-only", false, "with -bulk: only transactions that moved a token of the wallet, for wallets full of bot spam")
+	maxCredits := flag.Int("max-credits", 20000, "with -bulk: Helius credits for the whole run, shared evenly between wallets")
+	resume := flag.Bool("resume", true, "with -bulk: continue from the last bulk scan; false reads the whole window again")
 	flag.Parse()
 	if !(*days > 0 && *days <= 365) || *maxCalls <= 0 || *maxPages <= 0 || !(*rps > 0 && *rps <= 10) {
 		log.Fatal("-days must be in (0, 365], -rps in (0, 10], -max-calls and -max-pages above 0")
+	}
+	if *maxCredits <= 0 || *transfersOnly && !*bulk {
+		log.Fatal("-max-credits must be above 0, and -transfers-only needs -bulk")
+	}
+	wanted := strings.Split(*groupList, ",")
+	for _, g := range wanted {
+		if g != "live" && g != "bench" && g != "archived" {
+			log.Fatal("-groups takes live, bench and archived, separated by commas")
+		}
 	}
 	c := config.Load()
 	// Ctrl-C stops the RPC reads; database writes finish on dbCtx.
@@ -54,9 +73,9 @@ func main() {
 	if err != nil {
 		log.Fatal("list wallets: ", err)
 	}
-	if *only != "" {
-		wallets = slices.DeleteFunc(wallets, func(w wallethistory.Wallet) bool { return w.Address != *only })
-	}
+	wallets = slices.DeleteFunc(wallets, func(w wallethistory.Wallet) bool {
+		return !slices.Contains(wanted, w.Group) || *only != "" && w.Address != *only
+	})
 	if len(wallets) == 0 {
 		log.Fatal("no matching live, bench or archived watchlist wallets")
 	}
@@ -70,10 +89,15 @@ func main() {
 	rpc.RPS = *rps
 	rpc.Client.Transport = budget
 	scan := &wallethistory.Scanner{Chain: rpc, MaxPages: *maxPages}
+	limit, unit := *maxCalls, "RPC calls"
+	if *bulk {
+		limit, unit = *maxCredits, "credits"
+		rpc.Client.Timeout = 2 * time.Minute // a page of 1000 full transactions is many MB
+	}
 
 	since := time.Now().UTC().Add(-time.Duration(*days * 24 * float64(time.Hour)))
-	fmt.Printf("%d wallets (live %d, bench %d, archived %d), back to %s, at most %d RPC calls\n",
-		len(wallets), groups["live"], groups["bench"], groups["archived"], since.Format(time.RFC3339), *maxCalls)
+	fmt.Printf("%d wallets (live %d, bench %d, archived %d), back to %s, at most %d %s\n",
+		len(wallets), groups["live"], groups["bench"], groups["archived"], since.Format(time.RFC3339), limit, unit)
 	complete, trades := 0, 0
 	var missing []string
 	for i, w := range wallets {
@@ -85,15 +109,29 @@ func main() {
 		if err != nil {
 			log.Fatal("scanned transactions (history_scanned needs migration 007): ", err)
 		}
+		knownTxs := len(known) // a bulk scan adds to it
 		// What quiet wallets leave unused goes to the ones after them.
-		start := budget.Used
-		budget.Limit = start + (*maxCalls-start)/(len(wallets)-i)
+		start, used := budget.Spent(), budget.Used
+		budget.Limit = start + (limit-start)/(len(wallets)-i)
 		scan.Save = func(sig string, ts []model.Trade) error { return st.SaveTx(dbCtx, w.Address, sig, ts) }
-		cov, err := scan.Scan(ctx, w.Address, since, known)
+		var cov wallethistory.Coverage
+		if *bulk {
+			var cur wallethistory.Cursor
+			if *resume {
+				if cur, err = st.Cursor(dbCtx, w.Address, *transfersOnly); err != nil {
+					log.Fatal("read resume cursor: ", err)
+				}
+			}
+			b := wallethistory.Bulk{Scanner: scan, RPC: rpc, Budget: budget, TransfersOnly: *transfersOnly,
+				SaveCursor: func(c wallethistory.Cursor) error { return st.SaveCursor(dbCtx, w.Address, *transfersOnly, c) }}
+			cov, err = b.Scan(ctx, w.Address, since, known, cur)
+		} else {
+			cov, err = scan.Scan(ctx, w.Address, since, known)
+		}
 		if err != nil {
 			log.Fatal("save trades: ", err)
 		}
-		cov.RPCCalls = budget.Used - start
+		cov.RPCCalls = budget.Used - used
 		if err := st.SaveCoverage(dbCtx, cov); err != nil {
 			log.Fatal("save coverage: ", err)
 		}
@@ -103,21 +141,24 @@ func main() {
 			complete++
 			state = "complete"
 		}
+		if *transfersOnly {
+			state += " (transfers only)"
+		}
 		if cov.CoveredFrom != nil {
 			from = cov.CoveredFrom.Format(time.RFC3339)
 		}
-		fmt.Printf("%s %s %s from=%s trades_read=%d known_txs=%d signatures=%d tx_errors=%d calls=%d stop=%q\n",
-			w.Address, w.Group, state, from, cov.Trades, len(known), cov.Signatures, cov.TxErrors, cov.RPCCalls, cov.StopReason)
+		fmt.Printf("%s %s %s from=%s to=%s trades_read=%d known_txs=%d signatures=%d tx_errors=%d calls=%d credits=%d stop=%q\n",
+			w.Address, w.Group, state, from, cov.RunAt.Format(time.RFC3339), cov.Trades, knownTxs, cov.Signatures, cov.TxErrors, cov.RPCCalls, budget.Spent()-start, cov.StopReason)
 		switch {
 		case cov.StopReason != "":
 			missing = append(missing, fmt.Sprintf("%s stopped early, covered from %s: %s", w.Address, from, cov.StopReason))
 		case cov.TxErrors > 0:
 			missing = append(missing, fmt.Sprintf("%s has gaps: %d unreadable txs", w.Address, cov.TxErrors))
-		case cov.Trades+len(known) == 0:
+		case cov.Trades+knownTxs == 0:
 			missing = append(missing, w.Address+" fully scanned, no trades found")
 		}
 	}
-	fmt.Printf("complete %d/%d wallets, %d trades read, %d/%d RPC calls\n", complete, len(wallets), trades, budget.Used, *maxCalls)
+	fmt.Printf("complete %d/%d wallets, %d trades read, %d/%d %s\n", complete, len(wallets), trades, budget.Spent(), limit, unit)
 	if len(missing) > 0 {
 		fmt.Printf("missing or empty (%d):\n  %s\n", len(missing), strings.Join(missing, "\n  "))
 	}

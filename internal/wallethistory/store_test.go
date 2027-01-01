@@ -62,7 +62,26 @@ func TestPostgres(t *testing.T) {
 	if err != nil || len(known) != 2 || !known["transfer"] || !known["old"] {
 		t.Fatalf("known %v, %v", known, err)
 	}
-	if err := st.SaveCoverage(ctx, Coverage{Wallet: "L", RunAt: at, RequestedFrom: at, StopReason: "call cap"}); err != nil {
-		t.Fatal(err)
+	for range 2 { // a bulk run that got no further adds to the same row
+		if err := st.SaveCoverage(ctx, Coverage{Wallet: "L", RunAt: at, RequestedFrom: at, StopReason: "call cap", TransfersOnly: true, Signatures: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reason string
+	var sigs int
+	if err := db.QueryRow(ctx, `SELECT stop_reason, signatures FROM history_coverage`).Scan(&reason, &sigs); err != nil || reason != "transfers only: call cap" || sigs != 4 {
+		t.Fatalf("coverage %q %d, %v", reason, sigs, err)
+	}
+	cur := Cursor{From: now.Add(-time.Hour), To: now, Failed: map[string]int64{"x": 1}}
+	for range 2 {
+		if err := st.SaveCursor(ctx, "L", true, cur); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.Cursor(ctx, "L", true); err != nil || fmt.Sprint(got) != fmt.Sprint(cur) {
+		t.Fatalf("cursor %v, %v", got, err)
+	}
+	if got, err := st.Cursor(ctx, "L", false); err != nil || !got.To.IsZero() {
+		t.Fatalf("raw cursor must be separate: %v, %v", got, err)
 	}
 }

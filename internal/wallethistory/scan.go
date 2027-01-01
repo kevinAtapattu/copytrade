@@ -26,10 +26,16 @@ var ErrCallCap = errors.New("rpc call cap reached")
 type Budget struct {
 	Base        http.RoundTripper
 	Used, Limit int
+	// Extra is what requests cost beyond one credit each. Only Bulk adds to it, which
+	// makes Limit a cap on credits.
+	Extra int
 }
 
+// Spent is what counts against Limit.
+func (b *Budget) Spent() int { return b.Used + b.Extra }
+
 func (b *Budget) RoundTrip(req *http.Request) (*http.Response, error) {
-	if b.Used >= b.Limit {
+	if b.Spent() >= b.Limit {
 		return nil, ErrCallCap
 	}
 	b.Used++
@@ -39,7 +45,7 @@ func (b *Budget) RoundTrip(req *http.Request) (*http.Response, error) {
 // Coverage says how much of the requested window one run really read.
 type Coverage struct {
 	Wallet        string
-	RunAt         time.Time // scan start: the run covers CoveredFrom..RunAt
+	RunAt         time.Time // scan start, or where Bulk got to: the run covers CoveredFrom..RunAt
 	RequestedFrom time.Time
 	CoveredFrom   *time.Time // nil = nothing scanned
 	Complete      bool       // reached RequestedFrom with no tx errors
@@ -48,6 +54,9 @@ type Coverage struct {
 	Trades        int
 	TxErrors      int // txs that could not be read: gaps inside the covered range
 	RPCCalls      int // set by the caller, from Budget.Used
+	// TransfersOnly: only txs that moved a token of the wallet were asked for, so the
+	// rest of the range was never looked at.
+	TransfersOnly bool
 }
 
 const (
@@ -73,14 +82,7 @@ type Scanner struct {
 func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, known map[string]bool) (Coverage, error) {
 	cov := Coverage{Wallet: wallet, RunAt: time.Now().UTC(), RequestedFrom: since}
 	stop := func(err error) (Coverage, error) {
-		switch {
-		case errors.Is(err, ErrCallCap):
-			cov.StopReason = "call cap"
-		case ctx.Err() != nil:
-			cov.StopReason = "interrupted"
-		default:
-			cov.StopReason = "rpc error: " + Redact(err)
-		}
+		cov.StopReason = stopReason(ctx, err)
 		return cov, nil
 	}
 	before, errorRun := "", 0
@@ -99,7 +101,7 @@ func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, know
 				return finish(cov), nil
 			}
 			if si.Err == nil && !known[si.Signature] {
-				trades, err := s.trades(ctx, wallet, si)
+				trades, err := s.trades(ctx, s.Chain, wallet, si)
 				switch {
 				case err == nil:
 					errorRun = 0
@@ -128,6 +130,16 @@ func (s *Scanner) Scan(ctx context.Context, wallet string, since time.Time, know
 	}
 }
 
+func stopReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, ErrCallCap):
+		return "call cap"
+	case ctx.Err() != nil:
+		return "interrupted"
+	}
+	return "rpc error: " + Redact(err)
+}
+
 func finish(cov Coverage) Coverage {
 	cov.CoveredFrom = &cov.RequestedFrom
 	cov.Complete = cov.TxErrors == 0
@@ -136,8 +148,8 @@ func finish(cov Coverage) Coverage {
 
 // trades decodes one tx exactly as the live stream does. It is all or nothing: a
 // trade that can't be resolved fails the tx, so a later run reads it again.
-func (s *Scanner) trades(ctx context.Context, wallet string, si solana.SigInfo) ([]model.Trade, error) {
-	tx, err := s.Chain.GetTxEvents(ctx, si.Signature)
+func (s *Scanner) trades(ctx context.Context, chain source.ChainReader, wallet string, si solana.SigInfo) ([]model.Trade, error) {
+	tx, err := chain.GetTxEvents(ctx, si.Signature)
 	if err != nil || tx.Failed {
 		return nil, err
 	}
@@ -153,7 +165,7 @@ func (s *Scanner) trades(ctx context.Context, wallet string, si solana.SigInfo) 
 	}
 	// A fresh Helius per tx: it drops a trade whose pool it can't read and only
 	// says so in Stats.
-	pr := &poolReader{ChainReader: s.Chain, cache: s.pools}
+	pr := &poolReader{ChainReader: chain, cache: s.pools}
 	h := source.NewHelius("", pr, 0)
 	all := h.TradesFromTx(ctx, si.Signature, wallet, tx, at)
 	if msg := h.Stats().LastError; msg != "" {
@@ -164,7 +176,7 @@ func (s *Scanner) trades(ctx context.Context, wallet string, si solana.SigInfo) 
 	}
 	var out []model.Trade
 	for _, t := range all {
-		bc, err := s.Chain.GetBalanceChange(ctx, si.Signature, wallet, t.Mint)
+		bc, err := chain.GetBalanceChange(ctx, si.Signature, wallet, t.Mint)
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +200,7 @@ type poolReader struct {
 
 func (p *poolReader) GetMultipleAccounts(ctx context.Context, addrs []string) ([][]byte, error) {
 	key := strings.Join(addrs, ",")
-	if d := p.cache[key]; d != nil {
+	if d, ok := p.cache[key]; ok { // nil: the account doesn't exist, asking again won't help
 		return [][]byte{d}, nil
 	}
 	datas, err := p.ChainReader.GetMultipleAccounts(ctx, addrs)
