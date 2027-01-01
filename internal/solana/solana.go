@@ -378,47 +378,18 @@ type TxEvents struct {
 }
 
 func (r *RPC) GetTxEvents(ctx context.Context, sig string) (TxEvents, error) {
-	var tx *struct {
-		BlockTime int64 `json:"blockTime"`
-		Meta      *struct {
-			Err               any      `json:"err"`
-			LogMessages       []string `json:"logMessages"`
-			InnerInstructions []struct {
-				Instructions []struct {
-					ProgramIDIndex int    `json:"programIdIndex"`
-					Data           string `json:"data"`
-				} `json:"instructions"`
-			} `json:"innerInstructions"`
-		} `json:"meta"`
-		Transaction struct {
-			Message struct {
-				AccountKeys []string `json:"accountKeys"`
-			} `json:"message"`
-		} `json:"transaction"`
-	}
+	var tx *FullTx
 	err := r.call(ctx, "getTransaction", []any{sig, map[string]any{"encoding": "json", "commitment": "confirmed",
 		"maxSupportedTransactionVersion": 1}}, &tx)
 	if err != nil {
 		return TxEvents{}, err
 	}
-	if tx == nil || tx.Meta == nil {
+	if tx == nil {
 		return TxEvents{}, ErrTxNotFound
 	}
-	ev := TxEvents{Signature: sig, BlockTime: time.Unix(tx.BlockTime, 0).UTC(), Logs: tx.Meta.LogMessages, Failed: tx.Meta.Err != nil}
-	keys := tx.Transaction.Message.AccountKeys // invoked programs are always static keys
-	for _, ii := range tx.Meta.InnerInstructions {
-		for _, in := range ii.Instructions {
-			if b, err := base58.Decode(in.Data); err == nil {
-				prog := ""
-				if in.ProgramIDIndex >= 0 && in.ProgramIDIndex < len(keys) {
-					prog = keys[in.ProgramIDIndex]
-				}
-				ev.InnerData = append(ev.InnerData, b)
-				ev.InnerPrograms = append(ev.InnerPrograms, prog)
-			}
-		}
-	}
-	return ev, nil
+	ev, err := tx.Events()
+	ev.Signature = sig
+	return ev, err
 }
 
 func postJSONRPC(ctx context.Context, c *http.Client, url, method string, params []any, out any) error {
@@ -600,34 +571,27 @@ type BalanceChange struct {
 
 // GetBalanceChange reads a confirmed tx and returns our SOL and token deltas.
 func (r *RPC) GetBalanceChange(ctx context.Context, sig, owner, mint string) (BalanceChange, error) {
-	var tx *struct {
-		BlockTime int64 `json:"blockTime"`
-		Meta      *struct {
-			Fee          uint64   `json:"fee"`
-			PreBalances  []uint64 `json:"preBalances"`
-			PostBalances []uint64 `json:"postBalances"`
-			PreToken     []tokBal `json:"preTokenBalances"`
-			PostToken    []tokBal `json:"postTokenBalances"`
-		} `json:"meta"`
-		Transaction struct {
-			Message struct {
-				AccountKeys []struct {
-					Pubkey string `json:"pubkey"`
-				} `json:"accountKeys"`
-			} `json:"message"`
-		} `json:"transaction"`
-	}
+	var tx *FullTx
 	err := r.call(ctx, "getTransaction", []any{sig, map[string]any{"encoding": "jsonParsed",
 		"commitment": "confirmed", "maxSupportedTransactionVersion": 1}}, &tx)
 	if err != nil {
 		return BalanceChange{}, err
 	}
-	if tx == nil || tx.Meta == nil {
+	if tx == nil {
 		return BalanceChange{}, ErrTxNotFound
 	}
+	return tx.BalanceChange(owner, mint)
+}
+
+// BalanceChange is what the tx did to owner's SOL and its balance of mint.
+func (tx *FullTx) BalanceChange(owner, mint string) (BalanceChange, error) {
+	if tx.Meta == nil {
+		return BalanceChange{}, ErrTxNotFound
+	}
+	keys := tx.keys()
 	idx := -1
-	for i, k := range tx.Transaction.Message.AccountKeys {
-		if k.Pubkey == owner {
+	for i, k := range keys {
+		if k == owner {
 			idx = i
 			break
 		}
@@ -649,8 +613,8 @@ func (r *RPC) GetBalanceChange(ctx context.Context, sig, owner, mint string) (Ba
 	bc.TokenDelta = bc.TokenAfter - sumTok(tx.Meta.PreToken, owner, mint)
 	seen := map[string]bool{}
 	for _, b := range append(tx.Meta.PreToken, tx.Meta.PostToken...) {
-		if b.Owner == owner && b.Mint == mint && b.AccountIndex < len(tx.Transaction.Message.AccountKeys) {
-			if k := tx.Transaction.Message.AccountKeys[b.AccountIndex].Pubkey; !seen[k] {
+		if b.Owner == owner && b.Mint == mint && b.AccountIndex < len(keys) {
+			if k := keys[b.AccountIndex]; !seen[k] {
 				seen[k] = true
 				bc.TokenAccounts = append(bc.TokenAccounts, k)
 			}
