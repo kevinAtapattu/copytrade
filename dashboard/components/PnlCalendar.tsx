@@ -14,7 +14,7 @@ export type Calendar = {
 
 // What MonthGrid and DayDetail link up by: closing a day puts focus back on its cell.
 const cellId = (date: string) => `day-${date}`;
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pad = (n: number) => String(n).padStart(2, "0");
 const key = (y: number, m: number, d: number) => `${y}-${pad(m + 1)}-${pad(d)}`;
 
@@ -215,19 +215,19 @@ export function DayDetail({ date, day, error, name, note, onClose, size = "$25 c
 }
 
 // Day color grows with the size of the day's result (square root, so small days still show).
-function tint(pnl: number, maxAbs: number) {
+export function tint(pnl: number, maxAbs: number) {
   const a = 8 + Math.round(30 * Math.sqrt(Math.min(Math.abs(pnl) / maxAbs, 1)));
   return { background: `color-mix(in srgb, var(${pnl >= 0 ? "--good" : "--critical"}) ${a}%, var(--surface-1))` };
 }
 
 // Phone-width cells: at most 5 characters, no dollar sign (+0.42, -7.5, +124, +1.2k).
-function compact(n: number) {
+export function compact(n: number) {
   const a = Math.abs(n);
   if (a < 0.005) return "0";
   return `${n < 0 ? "-" : "+"}${a >= 9950 ? `${Math.round(a / 1000)}k` : a >= 999.5 ? `${(a / 1000).toFixed(1)}k` : a >= 9.95 ? Math.round(a) : a >= 0.995 ? a.toFixed(1) : a.toFixed(2)}`;
 }
 
-function Chevron({ d }: { d: string }) {
+export function Chevron({ d }: { d: string }) {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />
