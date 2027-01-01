@@ -42,6 +42,9 @@ func TestRealized(t *testing.T) {
 			[]want{{0, GapMissingBuy}, {0, GapMissingBuy}}},
 		"sell balance shows tokens moved out": {"pump", []tr{{"1", b, 10, 100, 100}, {"2", s, 2, 10, 10}, {"3", s, 2, 10, 0}, {"4#0", b, 1, 50, 100}, {"4#1", b, 1, 50, 100}, {"5", s, 3, 100, 0}},
 			[]want{{0, GapUnseenExit}, {1, ""}, {1, ""}, {1, ""}}},
+		"moved out and back before the sale": {"pump", []tr{{"1", b, 8, 80, 80}, {"2", b, 1, 10, 30}, {"3", b, 1, 10, 40}, {"4", s, 15, 100, 0}}, []want{{5, ""}}},
+		"sold out while the rest was away":   {"pump", []tr{{"1", b, 8, 80, 80}, {"2", b, 2, 20, 40}, {"3", s, 6, 40, 0}, {"4", s, 9, 60, 0}}, []want{{2, ""}, {3, ""}}},
+		"more came back than left":           {"pump", []tr{{"1", b, 8, 80, 80}, {"2", b, 2, 20, 40}, {"3", s, 15, 200, 0}}, []want{{0, GapUnseenExit}, {0, GapMissingBuy}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var ts []model.Trade
@@ -89,6 +92,8 @@ func TestRealizedOrdersByBalance(t *testing.T) {
 		"two sells in a second":         {[]model.Trade{tr("k", b, 2, 100, 100, 0), tr("z", s, 2, 50, 50, 60), tr("a", s, 3, 50, 0, 60)}, []float64{1, 2}},
 		"sold all and bought back":      {[]model.Trade{tr("k", b, 1, 100, 100, 0), tr("a", s, 2, 100, 0, 60), tr("b", b, 3, 100, 100, 60), tr("d", s, 5, 100, 0, 120)}, []float64{1, 2}},
 		"tracked buy received late":     {[]model.Trade{tr("k", b, 1, 100, 100, 2.8), tr("a", s, 2, 100, 0, 2)}, []float64{1}},
+		"small buys in a second":        {[]model.Trade{tr("k", b, 10, 1000, 1000, 0), tr("a", b, 1, 5, 1010, 9), tr("z", b, 1, 5, 1005, 9), tr("c", s, 15, 1010, 0, 60)}, []float64{3}},
+		"parked, then sold in a second": {[]model.Trade{tr("k", b, 10, 100, 100, 0), tr("l", b, 1, 10, 30, 30), tr("a", s, 20, 50, 0, 60), tr("z", s, 20, 60, 50, 60)}, []float64{14, 15}},
 		"split buy before a later sell": {[]model.Trade{tr("z#0", b, 1, 50, 100, 0), tr("z#1", b, 1, 50, 100, 0), tr("a", b, 2, 100, 200, 0), tr("c", s, 6, 200, 0, 9)}, []float64{2}},
 	} {
 		t.Run(name, func(t *testing.T) {

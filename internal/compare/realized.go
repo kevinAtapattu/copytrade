@@ -20,6 +20,9 @@ const (
 // slack is the share of a holding that amounts may be off by (rounding, leftovers).
 const slack = 0.01
 
+// dust is a token amount that is only float rounding: balances have 6 decimals.
+const dust = 1e-3
+
 // Sale is one sell by a wallet at its own size. PnlSol is before fees and only
 // means something when Gap is empty.
 type Sale struct {
@@ -189,18 +192,40 @@ func walletTxs(ts []model.Trade) []walletTx {
 	return out
 }
 
-// pullNext moves the transaction that starts from the balance we hold to the front,
-// if one close in time does. Without that proof the order stays as it is.
+// pullNext moves the transaction that starts closest to the balance we hold to the
+// front, if one close in time does. If none does, tokens moved without a trade, and it
+// takes the same-second transaction that none of the others leads to. Without that
+// proof the order stays as it is.
 func pullNext(txs []walletTx, hold float64) {
+	first, best := -1, 0.0
 	for j, x := range txs {
 		if x.at().Sub(txs[0].at()) > clockSlack {
+			break
+		}
+		off := math.Abs(x.before - hold)
+		if x.known && off <= math.Max(x.before, hold)*slack && (first < 0 || off < best-dust) {
+			first, best = j, off
+		}
+	}
+	for j := 0; first < 0 && j < len(txs) && txs[j].at().Equal(txs[0].at()); j++ {
+		if !txs[j].known {
 			return
 		}
-		if x.known && math.Abs(x.before-hold) <= math.Max(x.before, hold)*slack {
-			copy(txs[1:j+1], txs[:j])
-			txs[0] = x
-			return
+		led := false
+		for _, y := range txs {
+			if !y.at().Equal(txs[0].at()) {
+				break
+			}
+			led = led || !y.known || math.Abs(y.after-txs[j].before) <= dust
 		}
+		if !led {
+			first = j
+		}
+	}
+	if first > 0 {
+		x := txs[first]
+		copy(txs[1:first+1], txs[:first])
+		txs[0] = x
 	}
 }
 
@@ -209,6 +234,10 @@ func realizedMint(ts []model.Trade) []Sale {
 	var hold, cost, peak float64
 	var round []Sale // sells since the wallet last held nothing
 	taint := ""      // why this round can't be trusted
+	// Tokens that left without a sell, and what they cost: some terminals park part of
+	// a holding elsewhere and bring it back for the sale.
+	var away, awayCost float64
+	var left []Sale // the gaps they leave if they never return
 	flush := func() {
 		if taint != "" {
 			for i := range round {
@@ -218,6 +247,7 @@ func realizedMint(ts []model.Trade) []Sale {
 				}
 			}
 			hold, cost = 0, 0
+			away, awayCost = 0, 0 // its cost can't be trusted either
 		}
 		out = append(out, round...)
 		round, taint, peak = nil, "", hold
@@ -227,12 +257,24 @@ func realizedMint(ts []model.Trade) []Sale {
 		pullNext(txs[i:], hold)
 		x := txs[i]
 		tol := math.Max(hold, math.Max(x.before, x.after)) * slack
-		if x.known && x.before > hold+tol {
+		if back := x.before - hold; x.known && back > tol && back <= away+tol {
+			part := math.Min(back/away, 1)
+			cost += awayCost * part
+			awayCost -= awayCost * part
+			away -= away * part
+			if away <= tol {
+				away, awayCost, left = 0, 0, nil
+			}
+			hold = x.before
+			peak = math.Max(peak, hold)
+		} else if x.known && back > tol {
 			taint, hold = GapMissingBuy, x.before
 			peak = math.Max(peak, hold)
 		} else if x.known && x.after > 0 && x.before < hold-tol { // a sell's 0 can also mean not recorded
-			round = append(round, Sale{Mint: x.trades[0].Mint, At: x.at(), Gap: GapUnseenExit})
-			cost *= x.before / hold
+			left = append(left, Sale{Mint: x.trades[0].Mint, At: x.at(), Gap: GapUnseenExit})
+			gone := cost * (1 - x.before/hold)
+			away, awayCost = away+hold-x.before, awayCost+gone
+			cost -= gone
 			hold = x.before
 			if hold <= peak*slack {
 				flush()
@@ -294,7 +336,7 @@ func realizedMint(ts []model.Trade) []Sale {
 		}
 	}
 	flush()
-	return out
+	return append(left, out...)
 }
 
 func amountOK(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
