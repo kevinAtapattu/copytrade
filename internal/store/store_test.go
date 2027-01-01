@@ -248,7 +248,10 @@ func TestLatestCoverage(t *testing.T) {
 		('w',now()-interval '2 days',now(),now(),true,0,1,1,1),('w',now()-interval '1 day',now(),now(),false,3,4,1,8),('w',now(),now(),NULL,false,0,0,0,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := p.LatestCoverage(ctx, "w"); err != nil || c == nil || c.Complete || c.Errors != 3 || c.CoveredFrom == nil {
+	if _, err := p.pool.Exec(ctx, `UPDATE history_coverage SET stop_reason='transfers only: capped' WHERE tx_errors=3`); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := p.LatestCoverage(ctx, "w"); err != nil || c == nil || !c.TransfersOnly || c.Complete || c.Errors != 3 || c.CoveredFrom == nil {
 		t.Fatal(c, err)
 	}
 }

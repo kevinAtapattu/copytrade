@@ -73,6 +73,7 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const coverage = wallet && <p className="sub">
     {scan ? <>
       <strong>{scan.complete ? "Latest scan complete" : "Latest scan partial"}</strong>
+      {scan.transfers_only && " · Token transfers only"}
       {scan.covered_from ? ` · ${scanDate(scan.covered_from)} – ${scanDate(scan.run_at)} ET` : " · No verified date range"}
       {scan.tx_errors > 0 && ` · ${scan.tx_errors} unreadable transactions`}.
       {" "}Only supported pump.fun and PumpSwap trades are included. Earlier records may come from tracking.
