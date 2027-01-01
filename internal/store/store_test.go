@@ -216,3 +216,21 @@ func TestPostgresScoreEvidence(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got[0], s)
 	}
 }
+
+func TestPostgresHistoryIsSeparate(t *testing.T) {
+	ctx := context.Background()
+	pg := testPostgres(t)
+	if _, err := pg.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.pool.Exec(ctx, `INSERT INTO history_trades VALUES ('s','w','m','buy',1,2,2,0.5,0,0,'pump',now())`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pg.ListHistoryTrades(ctx, "w")
+	if err != nil || len(got) != 1 || got[0].Signature != "s" {
+		t.Fatalf("history %v %v", got, err)
+	}
+	if tracked, err := pg.ListTargetTrades(ctx, TradeFilter{}); err != nil || len(tracked) != 0 {
+		t.Fatalf("backfill leaked into tracked trades %v %v", tracked, err)
+	}
+}

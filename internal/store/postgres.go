@@ -257,6 +257,19 @@ func (p *Postgres) ListTargetTrades(ctx context.Context, f TradeFilter) ([]model
 	if err != nil {
 		return nil, err
 	}
+	return scanTargetTrades(rows)
+}
+
+func (p *Postgres) ListHistoryTrades(ctx context.Context, wallet string) ([]model.Trade, error) {
+	rows, err := p.pool.Query(ctx, `SELECT signature, wallet, mint, side, sol_amount, token_amount, new_token_balance,
+ v_sol, v_tokens, pool, received_at FROM history_trades WHERE wallet=$1 ORDER BY received_at, signature`, wallet)
+	if err != nil {
+		return nil, err
+	}
+	return scanTargetTrades(rows)
+}
+
+func scanTargetTrades(rows pgx.Rows) ([]model.Trade, error) {
 	defer rows.Close()
 	var out []model.Trade
 	for rows.Next() {
