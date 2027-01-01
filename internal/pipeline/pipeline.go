@@ -65,9 +65,10 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 		in.Observer = snap.OnTrade
 		in.Classify = snap.Classify
 	}
-	eng := sim.New(sim.Params{SizeUSD: c.CopySizeUSD, Delays: model.Delays, Fees: sim.FeesFrom(c)}, st, px)
-	ex := exec.New(exec.Paper{Fees: curve.Fees{PumpPct: c.PumpFeePct, BotPct: c.PumpPortalLocalFeePct,
-		NetworkSol: c.BaseFeeSol + c.ExecPriorityFee}}, st, b, px,
+	eng := sim.New(sim.Params{SizeUSD: c.CopySizeUSD, Delays: model.Delays, Fees: sim.FeesFrom(c),
+		Sampled: snap != nil, MinTargetSol: c.MinTargetBuySol, StopLossPct: c.StopLossPct}, st, px)
+	ex := exec.New(exec.Paper{Fees: curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct,
+		NetworkSol: c.BaseFeeSol + c.ExecPriorityFee + c.JitoTipSol}}, st, b, px,
 		exec.Risk{SizeUSD: c.ExecSizeUSD, MaxOpenPositions: c.MaxOpenPositions, StopLossPct: c.StopLossPct, DailyLossUSD: c.DailyLossLimitUSD})
 	ex.Sync = true
 
@@ -112,6 +113,10 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 		}
 		rep.JobRuns++
 	}
+	if snap != nil {
+		// Deliver due historical prices before advancing to the next trade.
+		src.BeforeEach = func(at time.Time) { snap.Tick(ctx, at) }
+	}
 	src.AfterEach = func(at time.Time) {
 		if rep.Start.IsZero() {
 			rep.Start = at
@@ -119,9 +124,6 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 		}
 		rep.End = at
 		in.Tick(at)
-		if snap != nil {
-			snap.Tick(ctx, at)
-		}
 		eng.Tick(ctx, at)
 		for !at.Before(nextJob) {
 			runJobs(nextJob)

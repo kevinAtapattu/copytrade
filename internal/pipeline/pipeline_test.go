@@ -57,13 +57,29 @@ func replayMode(t *testing.T, mode string) (*store.Memory, fixture.Data, Report,
 	return st, data, rep, c
 }
 
+// copyFills counts sim fills that answer a target trade. Stop losses add their own.
+func copyFills(t *testing.T, st store.Store) int {
+	t.Helper()
+	sims, err := st.ListSimTrades(context.Background(), store.SimFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, s := range sims {
+		if !strings.HasPrefix(s.TargetSig, "stop:") {
+			n++
+		}
+	}
+	return n
+}
+
 func TestEndToEndReplay(t *testing.T) {
 	st, data, rep, c := replay(t)
 	ctx := context.Background()
 	roles := data.Meta.Roles
 
-	if rep.TargetTrades == 0 || rep.SimTrades != rep.TargetTrades*len(model.Delays) {
-		t.Fatalf("sim fills %d, want 3 x %d target trades", rep.SimTrades, rep.TargetTrades)
+	if n := copyFills(t, st); rep.TargetTrades == 0 || n != rep.TargetTrades*len(model.Delays) {
+		t.Fatalf("sim fills %d, want 3 x %d target trades", n, rep.TargetTrades)
 	}
 	if rep.Delivered >= int64(rep.Messages) {
 		t.Fatal("replay should filter unsubscribed trades like the real stream")
@@ -109,6 +125,20 @@ func TestEndToEndReplay(t *testing.T) {
 	}
 	if goodPromoted.Before(data.Meta.Start.AddDate(0, 0, 14)) {
 		t.Errorf("good wallet promoted at %v, before 14 days of history", goodPromoted)
+	}
+
+	// Good went live on copies made after its holdout started, and only Good passed one.
+	holds, err := rotation.LoadHoldouts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := holds[roles.Good]; !h.Passed() || h.PassedAt.After(goodPromoted) || h.PassedAt.Sub(h.StartedAt) < 7*24*time.Hour {
+		t.Errorf("good wallet promoted without a 7 day holdout: %+v", h)
+	}
+	for _, a := range []string{roles.Lucky, roles.Fast, roles.Draw} {
+		if holds[a].Passed() {
+			t.Errorf("%s should not pass a holdout: %+v", a[:6], holds[a])
+		}
 	}
 
 	// The lucky wallet is blocked specifically by the one-trade rule.
@@ -274,8 +304,8 @@ func TestSnapshotModeEndToEnd(t *testing.T) {
 	if rep.Delivered != int64(rep.TargetTrades) || rep.Delivered*5 > full.Delivered {
 		t.Fatalf("snapshot mode delivered %d messages (targets %d), stream mode %d", rep.Delivered, rep.TargetTrades, full.Delivered)
 	}
-	if rep.SimTrades != rep.TargetTrades*len(model.Delays) {
-		t.Fatalf("sim fills %d, want 3 x %d", rep.SimTrades, rep.TargetTrades)
+	if n := copyFills(t, st); n != rep.TargetTrades*len(model.Delays) {
+		t.Fatalf("sim fills %d, want 3 x %d", n, rep.TargetTrades)
 	}
 	sims, _ := st.ListSimTrades(ctx, store.SimFilter{})
 	filled := 0
