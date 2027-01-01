@@ -1,11 +1,15 @@
 GO ?= $(shell command -v go 2>/dev/null || echo $(HOME)/sdk/go/bin/go)
 SERVICES = ingest simulator scorer discovery api executor alerter
 
-.PHONY: up down build logs migrate test replay replay-db fixtures dev-deps dashboard-dev fmt vet ps
+.PHONY: up paper down build logs migrate test replay replay-db fixtures dev-deps dashboard-dev fmt vet ps
 
 ## Start everything (Postgres, Redis, all services, dashboard)
 up: wallets.txt
 	docker compose up -d --build
+
+## Recreate local services in paper mode without deleting data volumes.
+paper: wallets.txt
+	docker compose -f docker-compose.yml -f compose.paper.yml up -d --build --force-recreate
 
 down:
 	docker compose down

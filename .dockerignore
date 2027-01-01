@@ -1,5 +1,9 @@
 .git
 .env
+.env.*
+*.key
+keypair*.json
+wallets.txt
 dashboard
 bin
 *.md

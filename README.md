@@ -9,6 +9,18 @@ Solana / pump.fun copy-trading research platform. It paper-tracks many wallets a
 
 See `docs/PLAN.md` for phases, `docs/DECISIONS.md` for every judgment call, `CLAUDE.md` for project context.
 
+## Local paper mode
+
+Use `make paper` to recreate the stack with real orders disabled in the executor,
+API and alerts. This keeps database volumes and the wallet configuration intact.
+Market data can still incur provider charges. The phone calendar uses the same
+dashboard URL over Tailscale. Keep the API on loopback.
+
+Changing `.env` alone does not change an existing container. Docker can restart
+old containers with their previous settings when the daemon starts. Check for
+old live executors before restoring connectivity. Paper mode does not manage
+existing real holdings or close positions.
+
 ## Architecture
 
 ```
@@ -61,7 +73,7 @@ Every service is its own process with its own consumer group, so each can be sca
 | PumpPortal: ~1 message per tracked-wallet trade (0.01 SOL per 10k) | about 0.01 SOL/month for 15 wallets (~$1-2 CAD) |
 | PumpPortal: balance it requires in its linked wallet | 0.02 SOL (~$3 CAD), held, not spent |
 | Helius free tier (prices, discovery) | $0 (a few thousand of the 1M monthly credits) |
-| Hard ceiling from the default budget | 1000 msgs/day = 0.03 SOL/month (~$4 CAD) |
+| Default message budget (real holdings can exceed it) | 1000 msgs/day = 0.03 SOL/month (~$4 CAD) |
 
 ## Try it now, no keys and no Docker
 

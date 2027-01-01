@@ -1,0 +1,9 @@
+# Keep execution, alerts and reporting in the same mode even with an old .env.
+x-paper: &paper
+  environment:
+    LIVE_TRADING: "false"
+
+services:
+  executor: *paper
+  api: *paper
+  alerter: *paper
