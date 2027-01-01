@@ -24,9 +24,9 @@ It replays the wallet's own trades, tracked plus backfilled:
 - **Size:** `COPY_SIZE_USD` ($25) on their first buy of a coin, if it is at least `MIN_TARGET_BUY_SOL`. Sells mirror by percentage. A new copy starts when they are out and buy again. Real orders use `EXEC_SIZE_USD`, which may differ.
 - **Entry:** the price they left, plus what our paper buys of that wallet really paid `ROTATION_DELAY_S` later. Paper buys from the last 90 days, averaged as tokens received, each capped at -50% and +200%. Every wallet starts with 15 imaginary copies at the median of the watched wallets (12%), so a few samples can't decide it. It is never below 0.
 - **Exit:** the last price they left within the delay plus 1 second, and 3% worse. Our paper sells averaged about 0% worse, so 3% is on the careful side.
-- **Fees:** the same as paper copies: venue, PumpPortal, network. Our own price impact is included.
+- **Fees:** the same as paper copies: venue, PumpPortal, network, and `QUOTE_HOP_PCT` on coins priced in another token. Our own price impact is included.
 - **Never sold:** worth $0, even if bought an hour ago.
-- **Left out and counted (`left_out`):** coins with trades we can't price in SOL, already held when the record starts, or whose curve was about to complete.
+- **Left out and counted (`left_out`):** coins with trades we can't turn into SOL (no rate for the token they are priced in), already held when the record starts, or whose curve was about to complete.
 - **Days:** 30, or back to where the latest scan stopped. `partial` means no scan vouches for them.
 
 **PumpSwap prices** come from `sol_amount / token_amount`, not the stored reserves: backfilled rows hold the pool's virtual SOL of the day of the scan, and 26% were over 5% off. Stored PumpSwap buy amounts mostly include the 1.25% fee, so it is taken off before pricing and charged once. Checked on 4,026 tracked buys: they sit a median 1.05% above the pool's own price with a peak at 1.25%, and sells at 0%. The one buy in the decoder's test data is without the fee, so some entries are up to 1.25% too cheap.
@@ -95,7 +95,6 @@ Free live slots go to the highest 30d low estimate, not the highest score.
 ## Drift
 Each check compares the last 7 days with the 23 before. Drift demotes a live wallet and cancels a bench wallet's holdout or pass.
 - **Paper results:** the last 7 days lose money and are worse than before by more than 1.53 combined standard errors. Needs 10 closed copies on 5 days on each side.
-- **Non-SOL coins:** at least 50% of coins bought lately are not priced in SOL, up at least 25 points. Needs 5 coins on each side. We can't copy those, so the SOL score no longer describes the wallet.
 - **Real results:** `LIVE_MIN_COPIES` (10) or more closed real copies that lost money in total.
   - Live wallets: the last 14 days, only since going live.
   - Bench wallets: the last 90 days. Paper profit alone can't bring back a wallet that lost real money until those losses age out. "Make live" on the dashboard still can.
@@ -106,8 +105,8 @@ The older demotion rules stay: negative 14d PnL or `copy_score`, or drawdown at 
 - On 2027-01-01 `cmd/screen` read 261 new wallets. Of 192 judged on their first 20 days, 11 made money without their best coin and 1 still did over the last 10 (by $0.04). Early winners did no better later than early losers, so passing the screen is a reason to paper trade, not evidence of skill. A second round looked for wallets that buy on most days: of 325 judged, 2 were positive in both parts without their best coin, and 1 still was at real prices 2 to 3s later.
 - The thresholds are judgement calls, not fitted to our data. Review them once 20+ wallets have finished a holdout.
 - "If you copied only them" assumes every order lands and ignores our stop loss, `EXEC_MAX_PREMIUM_PCT`, `MAX_MINT_USD` and position limits. It uses one SOL price for all 30 days. With 50 wallets, one can look Promising by luck.
-- The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in other tokens are left out. The calendar counts days in Toronto time, this in UTC.
+- The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in another token count, except trades with no SOL rate. The calendar counts days in Toronto time, this in UTC.
 - A complete scan vouches for 7 days after it, though a paused wallet or a stream outage can lose trades in that time.
 - With 50 wallets screened at about 90%, a few will look good by luck. The holdout is there to catch them, and it is short enough to let some through.
-- Paper copies on non-SOL coins (`nonsol_copies`) are not scored. Only the share of such coins is used.
+- Coins priced in another token are scored like the rest, in SOL. Backfilled and screened trades use the rate at the time of the scan, not of the trade, so a token that moved against SOL since then shifts their amounts. Profit in percent is not affected when a coin's trades all got the same rate.
 - If price marks pause (`RPC_DAILY_MAX`), open gains stop counting after 15 minutes. That can hold back a promotion, or demote a live wallet whose profit is mostly unsold.

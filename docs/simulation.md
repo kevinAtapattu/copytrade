@@ -14,6 +14,8 @@ The simulator paper-copies every tracked wallet's trades at +2s, +10s and +60s. 
 - `delay_s` is the delay we aimed for. `fill_at - target_at` is the delay we got. In snapshot mode it is always a little more than `delay_s` (tick, RPC queue, RPC latency).
 - **Buy with no price within 3s of its due time:** skipped, "no price read in time". It used to fill at the wallet's own price, which made failed reads look like perfect entries.
 - **Sell with no price yet:** waits for the next one, up to 5 minutes (as long as the executor retries a failed sell). After that it is skipped and the copy stays open. The exit check closes it later if the wallet is out. A missed partial sell is not made up.
+- **Coins priced in another token** (NVDAx, USDC...) are copied like the rest. Their amounts and reserves are turned into SOL when a trade or price is read (`internal/quote`): Jupiter quotes 0.4 SOL into the token and back, and the middle is the rate. It is reused for 5 minutes, and for up to 30 while a new one is fetched. If Jupiter fails, the last rate is good for 24 hours. A token that costs over 3% to swap into gets no rate. Rates are kept in `quote_tokens`.
+- **No rate:** the trade is stored as pool `nonsol` in the other token's amounts, and its copy is skipped, "priced in a token we can't turn into SOL".
 - The exit check's synthetic sell repeats the last stored price, so it never counts as a new one.
 - `DATA_MODE=stream` with `WALLET_SOURCE=helius` has neither token trades nor reads, so buys are skipped.
 
@@ -25,7 +27,7 @@ Snapshot rows are stamped when the read came back. Before this change they were 
 |---|---|
 | `MIN_TARGET_BUY_SOL` | Same. This replaces the Nov 22 decision to leave paper copies alone. |
 | `STOP_LOSS_PCT` | Same formula, per copy, checked on each new price. Fills at the price that tripped it, like the paper executor. Stored as an extra row: `target_sig` starts with `stop:`, note "stop loss". |
-| Fees | Same as the paper executor: curve or PumpSwap fee, `PUMPPORTAL_LOCAL_FEE_PCT`, base fee, `EXEC_PRIORITY_FEE_SOL`, `JITO_TIP_SOL`. `PRIORITY_FEE_SOL` now only affects nonsolsim. `BOT_FEE_ENABLED` still replaces the PumpPortal fee. |
+| Fees | Same as the paper executor: curve or PumpSwap fee, `PUMPPORTAL_LOCAL_FEE_PCT`, base fee, `EXEC_PRIORITY_FEE_SOL`, `JITO_TIP_SOL`. Coins priced in another token also pay `QUOTE_HOP_PCT` (0.5%) on each buy and sell. `BOT_FEE_ENABLED` still replaces the PumpPortal fee. |
 | One copy per wallet and token | Same, per delay. |
 | `MAX_OPEN_POSITIONS`, `DAILY_LOSS_LIMIT_USD`, kill switch, low SOL | **Not applied.** They belong to the account. With about 50 wallets tracked, one wallet's score would depend on what the others did that day. |
 | `EXEC_MAX_PREMIUM_PCT`, `MAX_MINT_USD` | **Not applied.** |
@@ -41,7 +43,9 @@ So paper results do not say what the account would have made. They say how copya
 - **Stop losses** are only as fast as prices arrive: up to `MARK_INTERVAL` apart in snapshot mode, and not at all while marks are paused by `RPC_DAILY_MAX`. Selling at the trigger price is optimistic in a crash.
 - **Price impact.** Our buys don't move the simulated curve, so our own sell doesn't see them.
 - **Graduated tokens.** With no pool price (replay, or a pool we can't read), a sell uses the last curve price. The copy is marked `migrated`; don't read that PnL as real.
-- **PumpSwap buys** are charged the PumpPortal fee, though live ones go through Jupiter without it. Slightly pessimistic.
+- **PumpSwap buys and coins priced in another token** are charged the PumpPortal fee, though live ones go through Jupiter without it. Slightly pessimistic.
+- **Rates** are up to 30 minutes old, or 24 hours while Jupiter fails. Part of a paper result can be the other token moving against SOL.
+- **`WALLET_SOURCE=pumpportal`** does not say what a coin is priced in. Ingest checks the curve and marks such trades `nonsol`, so they are not copied.
 - **Token account rent** is not counted. **SOL/USD** is fixed at entry.
 - **Restarts.** Fills pending at a restart are lost (now up to 5 minutes for a sell waiting on a price). The exit check is the backstop for full exits.
 

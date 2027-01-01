@@ -157,7 +157,7 @@ Choices made while building, so they can be revisited. Newest at the bottom of e
 - Bonding curve PDA derivation matched PumpPortal's `bondingCurveKey` on 6/6 tokens.
 - Curve account parsing matches the stream on SOL curves.
 - `TradeEvent` decoding works. The event appears both as "Program data:" in the logs and as an emit_cpi inner instruction (tag e445a52e51cb9a1d); the two are deduped.
-- **Non-SOL curves exist.** pump.fun now launches tokens priced in another token. Their curve account has a non-zero quote mint at bytes [83:115], and "vSol" is not SOL. On the first tracked buy of a mint, ingest does one curve read (`Classify`, cached per mint) and tags these trades `pool=nonsol`. The simulator and executor skip them like migrated tokens. PumpPortal still reported vSol=30 for such a token, so the message alone cannot tell.
+- **Non-SOL curves exist.** (Skipping them: superseded 2027-01-01.) pump.fun now launches tokens priced in another token. Their curve account has a non-zero quote mint at bytes [83:115], and "vSol" is not SOL. On the first tracked buy of a mint, ingest does one curve read (`Classify`, cached per mint) and tags these trades `pool=nonsol`. The simulator and executor skip them like migrated tokens. PumpPortal still reported vSol=30 for such a token, so the message alone cannot tell.
 - **Transaction v1 exists.** RPC calls now request `maxSupportedTransactionVersion: 1`; with 0, those transactions error out. v1 has a different wire layout (version byte first), and our signer only handles legacy/v0. It refuses v1 with an error rather than mis-signing. If PumpPortal ever returns v1 transactions for trading, live sends fail safely and the signer needs v1 support.
 - The public RPC rate-limits `getTransaction` (429s). Discovery needs a real RPC key such as Helius free.
 
@@ -218,7 +218,7 @@ An on-chain scan of every tracked wallet's last 26 hours: every tx that changed 
 - **Bonding-curve trades: 279 of 279 recorded** since tracking recovered from the Helius cap (18:30 UTC). The ~550 misses earlier in the day were before the switch to Helius and during the cap outage.
 - **PumpSwap trades: none missed since the decoder shipped.** About 1,250 curve and PumpSwap trades missed before it (outage + pre-decoder) were decoded from the chain with the same decoder and added to `target_trades`, so "Them" is complete. They were never copied, so they don't change our paper PnL; "Them vs us" compares only tokens both sides traded.
 - **What wallets do that we don't copy, and how each is handled:**
-  - *Tokens quoted in something other than SOL* (curves and pools priced in USD1 etc., often bought through Jupiter from SOL). Skipped as `nonsol`: our SOL math can't price them and PumpPortal's support is unverified. This is the largest skip reason at +2s (115 of ~280 buys). A missed opportunity, not a hidden loss, since we never hold them.
+  - *Tokens quoted in something other than SOL* (superseded 2027-01-01: now copied) (curves and pools priced in USD1 etc., often bought through Jupiter from SOL). Skipped as `nonsol`: our SOL math can't price them and PumpPortal's support is unverified. This is the largest skip reason at +2s (115 of ~280 buys). A missed opportunity, not a hidden loss, since we never hold them.
   - *Moving tokens between their own accounts* (theo, dash, Qtdegen hold one token in 2 accounts). Handled: a sell's remaining balance is read across all their accounts, so a partial sell isn't copied as a full exit.
   - *Selling through a terminal's account or an exchange we don't decode* (Mel via Jupiter, FLASHX/Raydium/Meteora routes). Handled for full exits by the 2-minute exit check. Partial sells this way are not copied (rare: none seen on a token we held).
   - *Tokens sent to them by others* (pump buys signed by someone else with the wallet as recipient, ~200 for slingoor, and 5-token spam transfers to bust). Not their trades; correctly ignored.
@@ -320,6 +320,8 @@ Today's result is realized P&L plus open copies marked at the latest price (proc
 - A sell that fails (all its tries) is now tried again every 10s, as a fresh order on the copy's worker, until the copy closes or 5 minutes pass (`Executor.SellRetryEvery` / `SellRetryFor`). Each retry starts only after the previous order failed on-chain or its blockhash expired, so it can't sell twice. No retry when the tx may have landed ("confirmed but could not read fill", "confirmation timed out"). The failed-sell alert still fires (deduped per token for 15 minutes); after 5 minutes the 30-minute exit check and the stop loss remain.
 
 ## Other coins page: nad on coins we skip (Nov 19)
+Superseded 2027-01-01: page removed, see the end.
+
 - New page `/other-coins` (API `GET /api/other-coins`, default the live wallets) shows how nad does on pump.fun coins priced in a token other than SOL (pool `nonsol`). It reads target_trades only and feeds nothing else: not the overview, calendar, exec totals, sims or alerts.
 - It is nad's own fill-to-fill result, not a copy. We have almost no other trades on these coins (14 of 68 have any, about one row each), so there's no price after their buy to simulate a delayed copy. The page says so, and that SOL copies usually do a bit worse than nad.
 - `sol_amount` on these trades is an amount of the quote token, with unknown scale. So the math is per coin: a round runs from the first buy until holdings (by token amount) are about zero (under 1% of the peak), its return is sells got / buys paid - 1, and money is shown as "$ per $10 copy" (percent x 10). Raw amounts are never added across coins.
@@ -328,6 +330,8 @@ Today's result is realized P&L plus open copies marked at the latest price (proc
 - First numbers (Nov 19): 35 rounds on 30 coins, 34% won, -$20.50 per $10 total, -$34.99 without the best round (+$14.49). So far nad does not make money on these coins.
 
 ## Quote amounts on non-SOL curve trades (Nov 19)
+Partly superseded 2027-01-01: the event layout still holds, amounts are now stored in SOL, `cmd/backfillquote` is gone.
+
 - pump.fun's TradeEvent grew a tail (2026). After `ix_name` (u32 length + bytes at offset 250) come 37 bytes we skip, then the quote mint, quote_amount, virtual_quote_reserves and real_quote_reserves. On non-SOL curves `sol_amount` and SOL reserves are 0 and the size is in quote_amount; on SOL curves quote_amount equals sol_amount and the quote mint is zero. Checked on 12 real txs (sell, buy_exact_quote_in, multi_hop_swap) against vault balance changes and fees.
 - Stream trades on pool `nonsol` now store quote_amount in `sol_amount`, as raw units / 1e9 whatever the token's decimals. That is the scale PumpSwap trades already used (`pumpswap.Event.Quote`), so a coin's curve and AMM trades compare. Pool, VSol and MarketCapSol stay as before, so sim, executor and snapshot still skip these coins.
 - Consumers of `sol_amount`: compare, sim and exec already skip unpriced pools. Discovery did not, and 457 nonsol tokens have a first price, so it now drops non-priced trades before looking for hits. The dashboard's trade tables show "-" instead of a SOL amount on nonsol rows.
@@ -345,6 +349,8 @@ nad sometimes buys 0.01 SOL (pings or tests) and we copied each at the full $10:
 nad bought 0.5s after an executor restart, before the first CoinGecko fetch, so the buy was sized at the $150 fallback: 0.0667 SOL (about $4.70) instead of $10. price.New now fetches once (3 tries) before returning, and the .env fallback is set near the real price (70). The open position's sol_usd was corrected to 69.95 by hand.
 
 ## Paper copies on other coins with Jupiter quotes (Nov 22)
+Superseded 2027-01-01: `nonsolsim` removed, see the end.
+
 - The Other coins page only showed nad's own fill-to-fill result. We have almost no other trades on these coins, so the SOL sim's curve replay can't price a delayed copy. Jupiter's free quote API can: it routes SOL into these coins (e.g. "Meteora DLMM > Pump.fun", "Raydium CLMM > Pump.fun Amm"), and its quote already includes pool fees and price impact.
 - New service `nonsolsim` (cmd/nonsolsim, internal/nonsolsim) with its own consumer group on the trades stream. On a buy by a live wallet, a KEEP_WALLETS wallet or a NONSOL_WALLETS wallet (default nad, copied whatever its status: rotation moved nad to bench on Nov 23 and nobody was live) on a pool `nonsol` coin, it waits until 3s after their trade (when our live buys land, ~2.5-3s) and quotes $10 of SOL into the coin (slippage 10%). On each of their sells it waits 1.5s (our live sell delay) and quotes the same share of our tokens (sim.SellFraction) back to SOL. 0.0005 SOL priority + base fee is taken off per swap. Live buys on graduated coins already go through Jupiter, so no PumpPortal fee.
 - One open copy per wallet+coin, fixed size, like the SOL sim. Their later buys are ignored while it is open. A buy Jupiter can't route (TOKEN_NOT_TRADABLE, NO_ROUTES_FOUND) is saved as skipped with the reason, and more buys of that coin are ignored until they sell out. Buys seen more than 20s late are not copied.
@@ -363,3 +369,13 @@ per database. Paper and live share the kill switch, so a paper drawdown can leav
 The peak starts from current results and advances on closed copies. A manual promotion
 can override qualification. Review outstanding orders and actual holdings before
 enabling live execution. Paper mode cannot manage live holdings.
+
+## Every coin in one system (2027-01-01)
+- **Coins priced in another token are ordinary coins.** Amounts and reserves become SOL when a trade is read (`internal/quote`, rates from Jupiter, table `quote_tokens`, migration 010). They are paper-copied, scored and ranked with the rest. `QUOTE_HOP_PCT` (0.5) is the extra swap cost on each buy and sell. Pool `nonsol` now only means there was no rate.
+- The auto-trader buys and sells them through Jupiter, because PumpPortal can't be trusted to trade SOL for them.
+- Removed: `cmd/nonsolsim`, `cmd/backfillquote`, `NONSOL_WALLETS`, the Other coins page (`/other-coins` goes to the trade log) and the "moved to non-SOL coins" drift rule. Table `nonsol_copies` stays but nothing uses it.
+- **Placeholder amounts.** pump.fun writes the largest uint64 as `quote_amount` on some sells. The amount is then worked out from the reserves after the trade (constant product).
+- **DFlow.** Trades through the DFlow router name DFlow's own account as the user. They are credited to the transaction's signer. The logs don't show the signer, so these trades need a transaction lookup.
+- **New wallets are screened** before they join the bench (`internal/screen`, `internal/jobs/gate.go`, `SCREEN_DAILY_CREDITS`). `cmd/screen` ranks a list of candidates the same way.
+- **"If you copied only them"** orders the Wallets page and decides who joins. It never makes a wallet live. Rules and limits are in [qualification.md](qualification.md).
+- **Rates:** refreshed after 2 minutes and never used after 30. A token that loses its last Jupiter route has no rate at once, so a copy can't sell it at its old price. Tokens that cost over 1.5% to swap into are not priced. Checked on 2027-01-01 against Jupiter on 49 coins in 22 tokens: round trips came out a median 1% worse than real quotes.
