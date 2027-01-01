@@ -23,7 +23,7 @@ const (
 // traderHistory reads what a trader made at their own size, from the trades we tracked
 // and the ones a scan backfilled. Stores without scans give the tracked trades only.
 // shortcut: reads every stored trade of a wallet each run, cache it if runs get slow.
-func traderHistory(ctx context.Context, st store.Store, fees curve.Fees, wallet string, now time.Time) (score.History, error) {
+func traderHistory(ctx context.Context, st store.Store, cost copyCosts, wallet string, now time.Time) (score.History, error) {
 	var h score.History
 	trades, err := st.ListTargetTrades(ctx, store.TradeFilter{Wallet: wallet})
 	if err != nil {
@@ -41,12 +41,16 @@ func traderHistory(ctx context.Context, st store.Store, fees curve.Fees, wallet 
 	} else {
 		trades = compare.MergeTrades(trades, nil)
 	}
+	var read time.Time // how far back the latest scan got, whole or not
 	if l, ok := st.(interface {
 		LatestCoverage(context.Context, string) (*store.HistoryCoverage, error)
 	}); ok {
 		c, err := l.LatestCoverage(ctx, wallet)
 		if err != nil {
 			return h, err
+		}
+		if c != nil && c.CoveredFrom != nil {
+			read = *c.CoveredFrom
 		}
 		// A transfers-only scan counts too: every buy or sell moves a token of the wallet.
 		if c != nil && c.Complete && c.CoveredFrom != nil && !truncated && now.Sub(c.RunAt) <= scanMaxAge {
@@ -63,7 +67,11 @@ func traderHistory(ctx context.Context, st store.Store, fees curve.Fees, wallet 
 	for _, x := range compare.Realized(past) {
 		h.Sales = append(h.Sales, score.HistoryEntry{Mint: x.Mint, At: x.At, Sol: x.PnlSol, Gap: x.Gap != ""})
 	}
-	h.Costs = historyCosts(past, fees)
+	h.Costs = historyCosts(past, cost.Fees)
+	h.Copy = cost.estimate(past, read, wallet, now)
+	if h.Copy != nil {
+		h.Copy.Partial = h.From.IsZero()
+	}
 	return h, nil
 }
 

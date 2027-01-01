@@ -535,7 +535,7 @@ func (p *Postgres) SimTradesForTarget(ctx context.Context, sig string) ([]model.
 const scoreCols = `wallet, delay_s, window_days, computed_at, positions, closed, pnl_usd, pnl_ex_best_usd, best_trade_usd,
 	win_rate, max_drawdown, avg_hold_s, trades_per_day, active_days, lucky_trade, score,
  distinct_days, pnl_ex_best_day_usd, lower_roi, stale_marks,
- history_pnl_sol, history_days, history_wins, history_losses, history_gaps, history_partial, history_score, copy_score`
+ history_pnl_sol, history_days, history_wins, history_losses, history_gaps, history_partial, history_score, copy_score, copy_only`
 
 func (p *Postgres) InsertScores(ctx context.Context, ss []model.Score) error {
 	if len(ss) == 0 {
@@ -543,12 +543,12 @@ func (p *Postgres) InsertScores(ctx context.Context, ss []model.Score) error {
 	}
 	b := &pgx.Batch{}
 	for _, s := range ss {
-		b.Queue(`INSERT INTO scores (`+scoreCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+		b.Queue(`INSERT INTO scores (`+scoreCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
 			ON CONFLICT DO NOTHING`,
 			s.Wallet, s.DelayS, s.WindowDays, s.ComputedAt, s.Positions, s.ClosedCount, s.PnlUSD, s.PnlExBestUSD,
 			s.BestTradeUSD, s.WinRate, s.MaxDrawdown, s.AvgHoldS, s.TradesPerDay, s.ActiveDays, s.LuckyTrade, s.Score,
 			s.DistinctDays, s.PnlExBestDayUSD, s.LowerROI, s.StaleMarks,
-			s.HistoryPnLSol, s.HistoryDays, s.HistoryWins, s.HistoryLosses, s.HistoryGaps, s.HistoryPartial, s.HistoryScore, s.CopyScore)
+			s.HistoryPnLSol, s.HistoryDays, s.HistoryWins, s.HistoryLosses, s.HistoryGaps, s.HistoryPartial, s.HistoryScore, s.CopyScore, s.CopyOnly)
 	}
 	return p.pool.SendBatch(ctx, b).Close()
 }
@@ -561,7 +561,7 @@ func scanScores(rows pgx.Rows) ([]model.Score, error) {
 		if err := rows.Scan(&s.Wallet, &s.DelayS, &s.WindowDays, &s.ComputedAt, &s.Positions, &s.ClosedCount, &s.PnlUSD,
 			&s.PnlExBestUSD, &s.BestTradeUSD, &s.WinRate, &s.MaxDrawdown, &s.AvgHoldS, &s.TradesPerDay, &s.ActiveDays,
 			&s.LuckyTrade, &s.Score, &s.DistinctDays, &s.PnlExBestDayUSD, &s.LowerROI, &s.StaleMarks,
-			&s.HistoryPnLSol, &s.HistoryDays, &s.HistoryWins, &s.HistoryLosses, &s.HistoryGaps, &s.HistoryPartial, &s.HistoryScore, &s.CopyScore); err != nil {
+			&s.HistoryPnLSol, &s.HistoryDays, &s.HistoryWins, &s.HistoryLosses, &s.HistoryGaps, &s.HistoryPartial, &s.HistoryScore, &s.CopyScore, &s.CopyOnly); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

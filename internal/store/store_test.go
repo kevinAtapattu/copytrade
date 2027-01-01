@@ -203,7 +203,8 @@ func TestPostgresScoreEvidence(t *testing.T) {
 	if _, err := pg.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := model.Score{Wallet: "w", DelayS: 2, WindowDays: 14, ComputedAt: t0, DistinctDays: 7, PnlExBestDayUSD: 4.5, LowerROI: -1.25, StaleMarks: 2, HistoryPnLSol: -0.5, HistoryDays: 3, HistoryWins: 4, HistoryLosses: 5, HistoryGaps: 6, HistoryPartial: true, HistoryScore: -2, CopyScore: 1}
+	s := model.Score{Wallet: "w", DelayS: 2, WindowDays: 14, ComputedAt: t0, DistinctDays: 7, PnlExBestDayUSD: 4.5, LowerROI: -1.25, StaleMarks: 2, HistoryPnLSol: -0.5, HistoryDays: 3, HistoryWins: 4, HistoryLosses: 5, HistoryGaps: 6, HistoryPartial: true, HistoryScore: -2, CopyScore: 1,
+		CopyOnly: &model.CopyOnly{Verdict: "loses", SizeUSD: 25, Days: 29.5, PnlUSD: -3, Copies: 12, LeftOut: 2}}
 	if err := pg.InsertScores(ctx, []model.Score{s}); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func TestPostgresScoreEvidence(t *testing.T) {
 		t.Fatalf("scores %v, error %v", got, err)
 	}
 	got[0].ComputedAt = got[0].ComputedAt.UTC()
-	if got[0] != s {
+	if !reflect.DeepEqual(got[0], s) {
 		t.Fatalf("got %+v, want %+v", got[0], s)
 	}
 }

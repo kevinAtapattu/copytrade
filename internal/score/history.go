@@ -16,6 +16,7 @@ const (
 	historyHalfDays = 7   // days at which the record counts half
 	historyFresh    = 7 * 24 * time.Hour
 	historyFade     = 20 // closed copies at which history counts half
+	copyOnlyWindow  = 30 // the window whose row carries History.Copy
 )
 
 // HistoryEntry is one SOL amount in a trader's own record.
@@ -31,6 +32,8 @@ type History struct {
 	Sales []HistoryEntry // result of each sale, before fees
 	Costs []HistoryEntry // what the sales leave out: fees, and coins bought but not sold
 	From  time.Time      // start of the range a scan read without errors; zero = none
+	// Copy is what copying this wallet alone would have made. Nil when not estimated.
+	Copy *model.CopyOnly
 }
 
 // ApplyHistory fills a score's history fields for its window and moves Score by the
@@ -89,7 +92,14 @@ func ApplyHistory(s *model.Score, h History) {
 			}
 			points = historyMaxGain * steadiness(sales, 1)
 		}
+		// A profit we could not have shared says nothing for copying it. A loss still counts.
+		if c := h.Copy; c != nil && (c.PnlExBestUSD <= 0 || c.Verdict == model.VerdictCantCopy) {
+			points = min(points, 0)
+		}
 		s.HistoryScore = math.Round(points*trust*100) / 100
+	}
+	if h.Copy != nil && s.DelayS == h.Copy.DelayS && s.WindowDays == copyOnlyWindow {
+		s.CopyOnly = h.Copy
 	}
 	s.Score = math.Round((s.CopyScore+HistoryLift(*s))*100) / 100
 }

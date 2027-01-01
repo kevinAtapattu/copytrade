@@ -182,7 +182,42 @@ type Score struct {
 	HistoryPartial bool    `json:"history_partial"`
 	HistoryScore   float64 `json:"history_score"`
 	CopyScore      float64 `json:"copy_score"`
+
+	// Only on the 30 day row at ROTATION_DELAY_S. Nil on scores from before migration 009.
+	CopyOnly *CopyOnly `json:"copy_only,omitempty"`
 }
+
+// CopyOnly estimates what we would have made copying one wallet and nobody else, by
+// replaying its own trades at our size (internal/compare, docs/qualification.md). It is
+// an estimate, not a paper result, and no promotion rule reads it.
+type CopyOnly struct {
+	Verdict      string  `json:"verdict"`
+	SizeUSD      float64 `json:"size_usd"` // spent per copy
+	DelayS       int     `json:"delay_s"`
+	Days         float64 `json:"days"`    // covered by the record, at most 30
+	Partial      bool    `json:"partial"` // no scan vouches for those days, trades may be missing
+	PnlUSD       float64 `json:"pnl_usd"`
+	PnlExBestUSD float64 `json:"pnl_ex_best_usd"` // without the best coin
+	LateUSD      float64 `json:"late_usd"`        // from copies opened in the second half of Days
+	ROI          float64 `json:"roi"`             // per copy, 0.1 = +10%
+	Copies       int     `json:"copies"`
+	Coins        int     `json:"coins"`
+	LeftOut      int     `json:"left_out"`     // coins we could not replay
+	HoldS        float64 `json:"hold_s"`       // their median hold
+	FastShare    float64 `json:"fast_share"`   // of sold copies, out within 60s
+	LaunchShare  float64 `json:"launch_share"` // of copies, they were the coin's first buyer
+	Premium      float64 `json:"premium"`      // how much worse our entry price is assumed to be
+}
+
+// What a CopyOnly estimate says about a wallet, best first.
+const (
+	VerdictPromising = "promising"   // made money, also without the best coin and lately
+	VerdictFading    = "fading"      // made money overall, lost it in the second half
+	VerdictLucky     = "lucky"       // made money only because of the best coin
+	VerdictLoses     = "loses"       // lost money
+	VerdictCantCopy  = "cant_follow" // over before our copy lands
+	VerdictThin      = "thin"        // too little to judge
+)
 
 // Rotation records a wallet status change.
 type Rotation struct {

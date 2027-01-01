@@ -1,6 +1,6 @@
 # How a wallet qualifies
 
-What a wallet must show before we copy it with real money, and what sends it back. Replaces the promotion rules under "Scorer + rotation" in DECISIONS.md. Code: `internal/score`, `internal/rotation`, `internal/jobs/drift.go`, `internal/jobs/history.go`. All rules judge paper copies at `ROTATION_DELAY_S` (+2s), except the one on the trader's own losses.
+What a wallet must show before we copy it with real money, and what sends it back. Replaces the promotion rules under "Scorer + rotation" in DECISIONS.md. Code: `internal/score`, `internal/rotation`, `internal/jobs/drift.go`, `internal/jobs/history.go`, `internal/compare/copyonly.go`. All rules judge paper copies at `ROTATION_DELAY_S` (+2s), except the one on the trader's own losses.
 
 The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 
@@ -16,6 +16,34 @@ The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 - **Best day out:** PnL without the best day, next to the existing PnL without the best trade.
 - **Low estimate (`lower_roi`):** average return per copy minus 1.53 standard errors, about the bottom of a one-sided 90% range. Each day is one sample, because copies from the same day move together. 1.53 is the t value for 5 days, slightly strict with more.
 
+## If you copied only them
+What we would have made copying one wallet and nobody else over the last 30 days. It sets the order of the Wallets page. **It is an estimate, and it never makes a wallet live:** no gate reads it. Code: `internal/compare/copyonly.go`, costs in `internal/jobs/copyonly.go`, stored as `scores.copy_only` on the 30d row at `ROTATION_DELAY_S`.
+
+It replays the wallet's own trades, tracked plus backfilled:
+- **Size:** `COPY_SIZE_USD` ($25) on their first buy of a coin, if it is at least `MIN_TARGET_BUY_SOL`. Sells mirror by percentage. A new copy starts when they are out and buy again. Real orders use `EXEC_SIZE_USD`, which may differ.
+- **Entry:** the price they left, plus what our paper buys of that wallet really paid `ROTATION_DELAY_S` later. Paper buys from the last 90 days, averaged as tokens received, each capped at -50% and +200%. Every wallet starts with 15 imaginary copies at the median of the watched wallets (12%), so a few samples can't decide it. It is never below 0.
+- **Exit:** the last price they left within the delay plus 1 second, and 3% worse. Our paper sells averaged about 0% worse, so 3% is on the careful side.
+- **Fees:** the same as paper copies: venue, PumpPortal, network. Our own price impact is included.
+- **Never sold:** worth $0, even if bought an hour ago.
+- **Left out and counted (`left_out`):** coins with trades we can't price in SOL, already held when the record starts, or whose curve was about to complete.
+- **Days:** 30, or back to where the latest scan stopped. `partial` means no scan vouches for them.
+
+**PumpSwap prices** come from `sol_amount / token_amount`, not the stored reserves: backfilled rows hold the pool's virtual SOL of the day of the scan, and 26% were over 5% off. Stored PumpSwap buy amounts mostly include the 1.25% fee, so it is taken off before pricing and charged once. Checked on 4,026 tracked buys: they sit a median 1.05% above the pool's own price with a peak at 1.25%, and sells at 0%. The one buy in the decoder's test data is without the fee, so some entries are up to 1.25% too cheap.
+
+| Verdict | When, first match wins |
+|---|---|
+| Too little data | under 10 copies or 7 days |
+| Can't follow | over half of sold copies out within 60s, or over half of copies bought as the coin's first buyer |
+| Loses money | total at or below 0 |
+| Too little data | more coins left out than copied |
+| One lucky coin | at or below 0 without the best coin |
+| Lost lately | at or below 0 in the second half of the days |
+| Promising | everything else |
+
+**Order:** Promising first, then the total without the best coin. Can't follow comes after those, Too little data last.
+
+Checked on 2027-01-01 against a separate Python replay of the same 50 wallets: same signs for all, usually within 5%. The rest is the median instead of the mean for the typical premium, the PumpSwap fee, and using only the wallet's own trades for exit prices.
+
 ## The trader's own record
 What the wallet made at its own size, from tracked trades plus the ones `wallethistory` backfilled, 14 and 30 days. It ranks wallets and can rule one out. It never helps one go live.
 
@@ -28,6 +56,7 @@ What the wallet made at its own size, from tracked trades plus the ones `walleth
 - **Steadiness (0 to 1):** the total divided by 1.53 standard errors, days as samples, at most 1. The best coin is left out (the worst, for a loss), and the total must hold without the biggest day too, or it is 0.
 - **Gains pay first** for venue fees on every trade and for coins bought in the window and not sold, counted as worthless. Losses use sales alone.
 - **Trust:** `days / (days + 7)`, times the share of sales with a known result, halved when the record is partial.
+- **A gain counts only if we could have shared it:** it is 0 when "If you copied only them" is at or below 0 without the best coin, or the wallet can't be followed. A loss always counts.
 - **It is 0** with under 5 days of matched sales, under 10 wins plus losses, more unknown sales than known, or no matched sale in the last 7 days.
 
 Stored next to it: `history_pnl_sol` (before fees), `history_days`, `history_wins` and `history_losses` (per coin per UTC day), `history_gaps` (sales with no known result), `history_partial`.
@@ -74,6 +103,7 @@ The older demotion rules stay: negative 14d PnL or `copy_score`, or drawdown at 
 
 ## Limits
 - The thresholds are judgement calls, not fitted to our data. Review them once 20+ wallets have finished a holdout.
+- "If you copied only them" assumes every order lands and ignores our stop loss, `EXEC_MAX_PREMIUM_PCT`, `MAX_MINT_USD` and position limits. It uses one SOL price for all 30 days. With 50 wallets, one can look Promising by luck.
 - The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in other tokens are left out. The calendar counts days in Toronto time, this in UTC.
 - A complete scan vouches for 7 days after it, though a paused wallet or a stream outage can lose trades in that time.
 - With 50 wallets screened at about 90%, a few will look good by luck. The holdout is there to catch them, and it is short enough to let some through.

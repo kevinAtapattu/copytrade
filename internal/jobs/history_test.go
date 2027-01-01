@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"copytrade/internal/bus"
+	"copytrade/internal/compare"
 	"copytrade/internal/curve"
 	"copytrade/internal/model"
 	"copytrade/internal/store"
@@ -49,7 +50,7 @@ func TestTraderHistory(t *testing.T) {
 	for _, tr := range flips(0, 5, 1.5) {
 		st.InsertTargetTrade(ctx, tr) // tracked and scanned: counts once
 	}
-	h, err := traderHistory(ctx, st, curve.Fees{PumpPct: 1}, "W", now)
+	h, err := traderHistory(ctx, st, copyCosts{CopyOnlyParams: compare.CopyOnlyParams{Fees: curve.Fees{PumpPct: 1}}}, "W", now)
 	if err != nil || len(h.Sales) != 40 || !h.From.Equal(from) {
 		t.Fatalf("sales %d from %v: %v", len(h.Sales), h.From, err)
 	}
@@ -65,7 +66,11 @@ func TestTraderHistory(t *testing.T) {
 		"old scan": {RunAt: now.AddDate(0, 0, -8), CoveredFrom: &from, Complete: true},
 	} {
 		st.cov = &c
-		if h, _ := traderHistory(ctx, st, curve.Fees{}, "W", now); !h.From.IsZero() {
+		h, _ := traderHistory(ctx, st, copyCosts{CopyOnlyParams: compare.CopyOnlyParams{SizeUSD: 25, SolUSD: 100}}, "W", now)
+		if !h.Copy.Partial || h.Copy.Days != 20 {
+			t.Errorf("%s: estimate should start where the scan stopped and say it is partial: %+v", name, h.Copy)
+		}
+		if !h.From.IsZero() {
 			t.Errorf("%s: should not vouch for the record", name)
 		}
 	}
