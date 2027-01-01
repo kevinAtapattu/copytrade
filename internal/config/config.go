@@ -2,6 +2,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,10 +92,13 @@ type Config struct {
 	SolanaRPCURL          string
 	ExecSizeUSD           float64
 	ExecSlippagePct       float64
+	ExecMaxPremiumPct     float64
 	ExecPriorityFee       float64
 	JitoTipSol            float64
 	JitoURL               string
 	MaxOpenPositions      int
+	MaxMintUSD            float64
+	LiveMinCopies         int
 	StopLossPct           float64
 	MinTargetBuySol       float64 // MIN_TARGET_BUY_SOL: don't copy buys smaller than this
 	DailyLossLimitUSD     float64
@@ -184,10 +188,13 @@ func Load() Config {
 		SolanaRPCURL:          str("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com"),
 		ExecSizeUSD:           flt("EXEC_SIZE_USD", 25),
 		ExecSlippagePct:       flt("EXEC_SLIPPAGE_PCT", 15),
+		ExecMaxPremiumPct:     maxPremiumPct(),
 		ExecPriorityFee:       flt("EXEC_PRIORITY_FEE_SOL", 0.0005),
 		JitoTipSol:            flt("JITO_TIP_SOL", 0),
 		JitoURL:               str("JITO_URL", "https://mainnet.block-engine.jito.wtf/api/v1/bundles"),
 		MaxOpenPositions:      integer("MAX_OPEN_POSITIONS", 5),
+		MaxMintUSD:            maxMintUSD(),
+		LiveMinCopies:         max(1, integer("LIVE_MIN_COPIES", 10)),
 		StopLossPct:           flt("STOP_LOSS_PCT", 40),
 		MinTargetBuySol:       flt("MIN_TARGET_BUY_SOL", 0.05),
 		DailyLossLimitUSD:     flt("DAILY_LOSS_LIMIT_USD", 75),
@@ -279,4 +286,21 @@ func dur(k string, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// Zero explicitly disables the entry premium guard. A malformed value must not.
+func maxPremiumPct() float64 {
+	v := flt("EXEC_MAX_PREMIUM_PCT", 5)
+	if v >= 0 && v <= 100 {
+		return v
+	}
+	return 5
+}
+
+func maxMintUSD() float64 {
+	v := flt("MAX_MINT_USD", 40)
+	if v >= 0 && v <= math.MaxFloat64 {
+		return v
+	}
+	return 40
 }
