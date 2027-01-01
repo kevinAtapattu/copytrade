@@ -505,7 +505,7 @@ func (h *Helius) convert(ctx context.Context, n note) []model.Trade {
 			amm = pumpswap.EventsFromTx(tx)
 		}
 	}
-	trades = append(trades, h.ammTrades(ctx, n.sig, n.wallet, amm, n.at)...)
+	trades = joinTrades(trades, h.ammTrades(ctx, n.sig, n.wallet, amm, n.at))
 	return h.withBalances(ctx, trades)
 }
 
@@ -554,7 +554,16 @@ func (h *Helius) convertQuiet(ctx context.Context, n note) []model.Trade {
 // transaction, without balances (callers fill NewTokenBalance).
 func (h *Helius) TradesFromTx(ctx context.Context, sig, wallet string, tx solana.TxEvents, at time.Time) []model.Trade {
 	ts := tradesFromEvents(sig, wallet, history.EventsFromTx(tx), at)
-	return append(ts, h.ammTrades(ctx, sig, wallet, pumpswap.EventsFromTx(tx), at)...)
+	return joinTrades(ts, h.ammTrades(ctx, sig, wallet, pumpswap.EventsFromTx(tx), at))
+}
+
+// joinTrades adds a tx's PumpSwap trades to its curve trades. A lone one of each
+// would share the plain signature, and the store would drop the second as a repeat.
+func joinTrades(curveTrades, amm []model.Trade) []model.Trade {
+	if len(curveTrades) > 0 && len(amm) == 1 && !strings.Contains(amm[0].Signature, "#") {
+		amm[0].Signature += "#a0"
+	}
+	return append(curveTrades, amm...)
 }
 
 // ammTrades turns the wallet's PumpSwap events into trades on pool "pumpswap"

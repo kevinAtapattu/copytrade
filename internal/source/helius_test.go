@@ -312,6 +312,18 @@ func TestHeliusDecodesPumpSwapSell(t *testing.T) {
 	if p := tr.Price(); p < 3.7e-7 || p > 3.9e-7 {
 		t.Fatalf("price %.3e", p)
 	}
+	// A curve buy in the same tx must not share the sell's signature.
+	ev := history.EncodeEvent(history.Event{Mint: "CurveMint", User: bust, IsBuy: true, SolAmount: 1, TokenAmount: 100, VSol: 40, VTokens: 8e8, Timestamp: 1})
+	both := append([]string{"Program " + curve.PumpProgram + " invoke [1]", "Program data: " + base64.StdEncoding.EncodeToString(ev),
+		"Program " + curve.PumpProgram + " success"}, fx.Sell.Logs...)
+	n := note{wallet: bust, sig: "both", logs: both, at: time.Unix(1792890588, 0)}
+	h.Chain = fakeChain{after: map[string]float64{"both": 0}, accounts: map[string][]byte{"4xMCDt7EuE1HDA6h4AF2F9xQWSBk1BXduj3y7eukkVby": poolData}}
+	if got := h.convert(context.Background(), n); len(got) != 2 || got[0].Signature != "both" || got[1].Signature != "both#a0" {
+		t.Fatalf("curve and PumpSwap trades in one tx: %+v", got)
+	}
+	if got := h.TradesFromTx(context.Background(), "both", bust, solana.TxEvents{Logs: both}, n.at); len(got) != 2 || got[0].Signature == got[1].Signature {
+		t.Fatalf("fetched tx: %+v", got)
+	}
 	// Someone else's PumpSwap trade in the same tx is not ours.
 	if other := h.convert(context.Background(), note{wallet: hWallet, sig: fx.Sell.Signature, logs: fx.Sell.Logs, at: time.Now()}); len(other) != 0 {
 		t.Fatalf("attributed to the wrong wallet: %+v", other)
