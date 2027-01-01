@@ -265,7 +265,7 @@ func (l *Live) checkPremium(o Order, tokens float64) error {
 	if ref <= 0 || !(tokens > 0) {
 		return &fatalErr{errors.New("buy not sent: can't compare its price with theirs")}
 	}
-	if p := (o.SolIn/tokens/ref - 1) * 100; p > l.MaxPremiumPct {
+	if p := curve.PremiumPct(o.SolIn, tokens, ref); p > l.MaxPremiumPct {
 		return &fatalErr{fmt.Errorf("buy not sent: price is %.1f%% over theirs (limit %.0f%%)", p, l.MaxPremiumPct)}
 	}
 	return nil

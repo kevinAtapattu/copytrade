@@ -30,8 +30,9 @@ func main() {
 		Sampled: c.DataMode == "snapshot" || c.WalletSource == "helius",
 		// Per-copy rules only: account-wide limits (max open, daily loss) would make
 		// one wallet's results depend on the others. See docs/simulation.md.
-		MinTargetSol: c.MinTargetBuySol,
-		StopLossPct:  c.StopLossPct,
+		MinTargetSol:  c.MinTargetBuySol,
+		StopLossPct:   c.StopLossPct,
+		MaxPremiumPct: c.ExecMaxPremiumPct,
 	}, a.Store, price.New(a.Ctx, c.SolUSDFixed, c.SolUSDFallback))
 	eng.Sink = func(s model.SimTrade, p model.SimPosition) {
 		if !s.Skipped {

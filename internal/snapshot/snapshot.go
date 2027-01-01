@@ -84,6 +84,8 @@ type Snapshotter struct {
 	Accounts AccountReader
 	// Quotes prices coins that trade in another token than SOL. nil: they stay unpriced.
 	Quotes quote.Source
+	// Async runs each tick's reads on their own, so one slow answer holds up no other.
+	Async bool
 	// Wall stamps reads of the chain's current state. nil = stamp with the requested
 	// time, right only for a reader that answers for that moment (HistoryReader).
 	Wall func() time.Time
@@ -223,7 +225,15 @@ func (s *Snapshotter) Tick(ctx context.Context, now time.Time) {
 		curves[i] = k
 	}
 	s.mu.Unlock()
+	if s.Async {
+		go s.read(ctx, jobs, curves, idx, now)
+		return
+	}
+	s.read(ctx, jobs, curves, idx, now)
+}
 
+// read does jobs for Tick. curves[idx[mint]] is a mint's bonding curve address.
+func (s *Snapshotter) read(ctx context.Context, jobs []job, curves []string, idx map[string]int, now time.Time) {
 	// One batched read per distinct moment. Live ticks every 250ms, so a tick
 	// rarely holds more than one or two moments; replay needs each exact moment.
 	byStamp := map[time.Time][]job{}

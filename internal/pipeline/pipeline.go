@@ -65,7 +65,7 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 		in.Classify = snap.Classify
 	}
 	eng := sim.New(sim.Params{SizeUSD: c.CopySizeUSD, Delays: model.Delays, Fees: sim.FeesFrom(c),
-		Sampled: snap != nil, MinTargetSol: c.MinTargetBuySol, StopLossPct: c.StopLossPct}, st, px)
+		Sampled: snap != nil, MinTargetSol: c.MinTargetBuySol, StopLossPct: c.StopLossPct, MaxPremiumPct: c.ExecMaxPremiumPct}, st, px)
 	ex := exec.New(exec.Paper{Fees: sim.FeesFrom(c)}, st, b, px,
 		exec.Risk{SizeUSD: c.ExecSizeUSD, MaxOpenPositions: c.MaxOpenPositions, StopLossPct: c.StopLossPct, DailyLossUSD: c.DailyLossLimitUSD})
 	ex.Sync = true

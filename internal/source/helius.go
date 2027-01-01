@@ -42,6 +42,9 @@ type Helius struct {
 	// Chain fills in what logs don't carry: the wallet's token balance after the
 	// trade (needed to copy partial sells) and events from truncated logs.
 	Chain ChainReader
+	// Slow, if set, resolves the quiet feed's notifications with its own Chain. Bots make
+	// them come in floods, and on a shared budget everyone else's trades would wait.
+	Slow *Helius
 	// Quotes prices coins that trade in another token than SOL. nil: they stay unpriced.
 	Quotes quote.Source
 	// DailyMB caps streamed data per UTC day; over it the stream pauses until midnight.
@@ -224,16 +227,20 @@ func (h *Helius) Run(ctx context.Context, handle Handler) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	// Notifications are converted in order on one worker so balance lookups never
+	// Notifications are converted in order on one worker per feed so balance lookups never
 	// stall the socket reader, and a wallet's buy is always handled before its sell.
-	work := make(chan note, 1000)
-	go func() {
+	work, quiet := make(chan note, 1000), make(chan note, 1000)
+	slow := h
+	if h.Slow != nil {
+		slow = h.Slow
+	}
+	convert := func(by *Helius, work <-chan note) {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case n := <-work:
-				for _, t := range h.convert(ctx, n) {
+				for _, t := range by.convert(ctx, n) {
 					h.mu.Lock()
 					h.stats.Messages++
 					h.stats.LastMessageAt = n.at
@@ -242,7 +249,9 @@ func (h *Helius) Run(ctx context.Context, handle Handler) error {
 				}
 			}
 		}
-	}()
+	}
+	go convert(h, work)
+	go convert(slow, quiet)
 	backoff := h.MinBackoff
 	for ctx.Err() == nil {
 		for h.isPaused() {
@@ -253,7 +262,7 @@ func (h *Helius) Run(ctx context.Context, handle Handler) error {
 			}
 		}
 		started := time.Now()
-		err := h.session(ctx, work)
+		err := h.session(ctx, work, quiet)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -295,7 +304,7 @@ type note struct {
 	slot        uint64 // quiet feed: the slot the wallet's balance changed in (sig is empty)
 }
 
-func (h *Helius) session(ctx context.Context, work chan<- note) error {
+func (h *Helius) session(ctx context.Context, work, quiet chan<- note) error {
 	conn, _, err := (&websocket.Dialer{HandshakeTimeout: 15 * time.Second}).DialContext(ctx, h.URL, nil)
 	if err != nil {
 		return errors.New("dial helius websocket failed") // the URL holds the API key: never log it
@@ -462,7 +471,7 @@ func (h *Helius) session(ctx context.Context, work chan<- note) error {
 			if sb.quiet {
 				if m.Method == "accountNotification" {
 					select {
-					case work <- note{wallet: w, slot: m.Params.Result.Context.Slot, at: f.at}:
+					case quiet <- note{wallet: w, slot: m.Params.Result.Context.Slot, at: f.at}:
 					default:
 						h.setErr("trade queue full; dropped a notification")
 					}

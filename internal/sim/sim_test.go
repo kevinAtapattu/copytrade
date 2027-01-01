@@ -410,3 +410,18 @@ func TestQuotedCoinPaysForTheHop(t *testing.T) {
 		t.Fatalf("fees %v and %v", a, b)
 	}
 }
+
+func TestBuyTooFarOverTheirsIsSkipped(t *testing.T) {
+	for limit, want := range map[float64]bool{5: true, 50: false, 0: false} {
+		st := store.NewMemory()
+		e := New(Params{SizeUSD: 10, Delays: []int{2}, MaxPremiumPct: limit}, st, price.Fixed(100))
+		ctx := context.Background()
+		buy := model.Trade{Signature: "b", Mint: "M", Trader: "W", Side: model.SideBuy, SolAmount: 1, TokenAmount: 20e6, VSol: 40, VTokens: 8e8, Pool: "pump", ReceivedAt: t0, IsTarget: true}
+		e.HandleTrade(ctx, buy)
+		e.HandleTrade(ctx, model.Trade{Mint: "M", VSol: 44, VTokens: 7.27e8, Pool: "pump", ReceivedAt: t0.Add(time.Second)}) // 21% up
+		e.Flush(ctx)
+		if got := must(st.SimTradesForTarget(ctx, "b")); len(got) != 1 || got[0].Skipped != want {
+			t.Fatalf("limit %v: %+v", limit, got)
+		}
+	}
+}

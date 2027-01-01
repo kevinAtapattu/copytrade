@@ -956,3 +956,45 @@ type errTrader struct {
 
 func (e errTrader) Execute(context.Context, Order) (Result, error) { *e.n++; return Result{}, e.err }
 func (errTrader) Mode() string                                     { return "paper" }
+
+// Paper orders must not get the trader's own price: a real one lands seconds later.
+func TestPaperFillsLate(t *testing.T) {
+	now := time.Now()
+	run := func(later float64) (*store.Memory, *Executor) {
+		ex, st := setup(t, Risk{SizeUSD: 10})
+		ex.Sync, ex.PaperDelay, ex.PaperMaxPremiumPct = false, 50*time.Millisecond, 5
+		buy := trd("b", "LIVE", "M", "buy", 40, 0, true, 0, 0)
+		buy.ReceivedAt = now
+		buy.TokenAmount, buy.NewTokenBalance = 1/buy.State().Price(), 1/buy.State().Price()
+		buy.SolAmount = 1
+		ex.HandleTrade(context.Background(), buy)
+		next := trd("s", "", "M", "snapshot", later, 0, false, 0, 0)
+		next.ReceivedAt = now.Add(60 * time.Millisecond)
+		ex.HandleTrade(context.Background(), next)
+		return st, ex
+	}
+	wait := func(st *store.Memory, want string) model.LiveFill {
+		t.Helper()
+		for range 100 {
+			if fs, _ := st.ListLiveFills(context.Background(), store.LiveFilter{}); len(fs) == 1 {
+				if fs[0].Status != want {
+					t.Fatalf("want %s, got %+v", want, fs[0])
+				}
+				return fs[0]
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("no fill")
+		return model.LiveFill{}
+	}
+	st, _ := run(40.4) // 2% up
+	f := wait(st, "filled")
+	late := curve.State{VSol: 40.4, VTokens: 32.19e9 / 40.4}
+	if f.FillPrice < late.Price() || !f.FilledAt.Equal(now.Add(60*time.Millisecond)) {
+		t.Fatalf("filled at %v (%v), the price after the delay was %v", f.FillPrice, f.FilledAt, late.Price())
+	}
+	st, _ = run(48) // 44% up
+	if f := wait(st, "failed"); !strings.Contains(f.Error, "over theirs") {
+		t.Fatal(f.Error)
+	}
+}

@@ -72,6 +72,9 @@ func (s State) SellOut(tokensIn float64) (float64, State, error) {
 	return s.VSol - ns.VSol, ns, nil
 }
 
+// PremiumPct is how far above ref, in percent, sol for tokens is.
+func PremiumPct(sol, tokens, ref float64) float64 { return (sol/tokens/ref - 1) * 100 }
+
 // Fees is the cost model for one copy trade.
 type Fees struct {
 	PumpPct    float64 // pump.fun curve fee, percent of SOL side

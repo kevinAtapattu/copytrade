@@ -46,6 +46,8 @@ type Params struct {
 	// The executor's per-copy rules (exec.Risk). 0 = off.
 	MinTargetSol float64
 	StopLossPct  float64
+	// MaxPremiumPct skips a buy that would pay this much more than they did, before fees.
+	MaxPremiumPct float64
 }
 
 // Sink is notified of every simulated fill (used to publish events).
@@ -353,7 +355,17 @@ func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPositio
 	}
 	solUSD := e.Price.SOLUSD()
 	s.SolUSD = solUSD
-	f, err := curve.Buy(ms.st, e.P.SizeUSD/solUSD, e.P.Fees)
+	size := e.P.SizeUSD / solUSD
+	if e.P.MaxPremiumPct > 0 && target.SolAmount > 0 && target.TokenAmount > 0 {
+		if tokens, _, err := ms.st.BuyOut(size); err == nil {
+			if p := curve.PremiumPct(size, tokens, target.SolAmount/target.TokenAmount); p > e.P.MaxPremiumPct {
+				s.Skipped = true
+				s.SkipReason = fmt.Sprintf("price was %.1f%% over theirs (limit %.0f%%)", p, e.P.MaxPremiumPct)
+				return
+			}
+		}
+	}
+	f, err := curve.Buy(ms.st, size, e.P.Fees)
 	if err != nil {
 		s.Skipped, s.SkipReason = true, err.Error()
 		return

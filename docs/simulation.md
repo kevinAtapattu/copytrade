@@ -50,3 +50,8 @@ So paper results do not say what the account would have made. They say how copya
 - **Restarts.** Fills pending at a restart are lost (now up to 5 minutes for a sell waiting on a price). The exit check is the backstop for full exits.
 
 Scores mix rows from before and after this change until the 30-day window passes.
+
+## Same rules as real orders (2027-01-01)
+- Paper copies skip a buy priced more than `EXEC_MAX_PREMIUM_PCT` (5%) over the trader's, as real orders do. Before this they bought at any price.
+- The paper auto-trader fills at the first price seen `ROTATION_DELAY_S` (2s) after the trade and refuses by the same rule. Before this it filled at once at the trader's own price: in November it made $264 on 103 copies that made $207 at +2s.
+- On 14 real trades from November, real money made -$24.77 and the +2s copies -$26.35.

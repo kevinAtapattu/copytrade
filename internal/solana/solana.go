@@ -257,13 +257,13 @@ var ErrTxNotFound = errors.New("transaction not found")
 // call retries reads a few times on 429 with backoff. sendTransaction is never
 // retried here: the executor confirms and retries sends itself.
 func (r *RPC) call(ctx context.Context, method string, params []any, out any) error {
-	backoff := time.Second
+	backoff := 300 * time.Millisecond // a price is useless seconds later
 	for attempt := 0; ; attempt++ {
 		if err := r.wait(ctx); err != nil {
 			return err
 		}
 		err := postJSONRPC(ctx, r.Client, r.URL, method, params, out)
-		if !errors.Is(err, ErrRateLimited) || method == "sendTransaction" || attempt == 3 {
+		if !errors.Is(err, ErrRateLimited) || method == "sendTransaction" || attempt == 4 {
 			return err
 		}
 		select {

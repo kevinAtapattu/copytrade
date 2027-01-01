@@ -48,6 +48,10 @@ func main() {
 	if h, ok := src.(*source.Helius); ok {
 		// Wallets other bots spam stay tracked on the quiet feed, remembered across restarts.
 		h.Quotes = quotes
+		slow := solana.NewRPC(a.Cfg.SolanaRPCURL)
+		slow.RPS = 2
+		h.Slow = source.NewHelius("", slow, 0)
+		h.Slow.Quotes = quotes
 		h.WalletDailyMB = a.Cfg.HeliusWalletDailyMB
 		h.SetQuiet(slices.Collect(maps.Keys(source.QuietWallets(a.Ctx, a.Store))))
 		h.OnNoisy = func(w string, mb float64) {
@@ -97,6 +101,7 @@ func main() {
 		rpc.RPS = a.Cfg.RPCRPS
 		snap = snapshot.New(snapshot.RPCReader{RPC: rpc}, a.Bus, a.Store, model.Delays, a.Cfg.MarkInterval)
 		snap.Quotes = quotes
+		snap.Async = true
 		snap.Accounts = rpc // graduated tokens: price from their PumpSwap pool
 		in.Capped = func() bool {
 			today, _ := rpc.Calls()

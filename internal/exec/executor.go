@@ -40,6 +40,9 @@ type Risk struct {
 	LiveMinCopies int
 }
 
+// paperPriceWait is how long a paper order waits for a price, as the simulator does.
+const paperPriceWait = 3 * time.Second
+
 type Executor struct {
 	Trader Trader
 	Store  store.Store
@@ -49,6 +52,10 @@ type Executor struct {
 	// Sync runs orders inline (replay/tests). Otherwise each (wallet, mint) gets its
 	// own ordered worker so a slow live tx never blocks the stream.
 	Sync bool
+	// PaperDelay makes paper orders fill at the first price seen this long after their
+	// trade, as a real one would, and PaperMaxPremiumPct refuses buys as Live does. 0 = off.
+	PaperDelay         time.Duration
+	PaperMaxPremiumPct float64
 	// A sell that fails is tried again every SellRetryEvery (default 10s), and less and
 	// less often once SellRetryFor (default 5m) has passed, until the copy is closed.
 	SellRetryEvery, SellRetryFor time.Duration
@@ -58,6 +65,7 @@ type Executor struct {
 
 	mu        sync.Mutex
 	curves    map[string]curve.State
+	curvesAt  map[string]time.Time // when that was the price
 	migrated  map[string]bool
 	live      map[string]model.Wallet
 	positions map[string]*model.LivePosition // by wallet|mint
@@ -80,7 +88,7 @@ type Executor struct {
 
 func New(t Trader, st store.Store, b bus.Bus, p price.Source, r Risk) *Executor {
 	e := &Executor{Trader: t, Store: st, Bus: b, Price: p, Risk: r,
-		curves: map[string]curve.State{}, migrated: map[string]bool{}, live: map[string]model.Wallet{},
+		curves: map[string]curve.State{}, curvesAt: map[string]time.Time{}, migrated: map[string]bool{}, live: map[string]model.Wallet{},
 		positions: map[string]*model.LivePosition{}, workers: map[string]chan func(){},
 		paused: map[string]string{}, unsaved: map[string]string{}, recheck: map[string]bool{}}
 	if l, ok := t.(*Live); ok && l.Journal != nil {
@@ -311,7 +319,7 @@ func (e *Executor) HandleTrade(ctx context.Context, t model.Trade) {
 	e.rollDay(t.ReceivedAt)
 	switch {
 	case t.Pool == model.PoolPumpSwap && t.VSol > 0 && t.VTokens > 0:
-		e.curves[t.Mint] = t.State()
+		e.curves[t.Mint], e.curvesAt[t.Mint] = t.State(), t.ReceivedAt
 		delete(e.migrated, t.Mint)
 	case !model.Priced(t.Pool):
 		// Unpriced is about this trade only: the next one may have a rate again.
@@ -319,7 +327,7 @@ func (e *Executor) HandleTrade(ctx context.Context, t model.Trade) {
 			e.migrated[t.Mint] = true
 		}
 	case t.VSol > 0 && t.VTokens > 0 && !e.curves[t.Mint].AMM:
-		e.curves[t.Mint] = t.State()
+		e.curves[t.Mint], e.curvesAt[t.Mint] = t.State(), t.ReceivedAt
 	}
 	type job struct {
 		key string // the position's worker, so orders for one copy never overlap
@@ -489,8 +497,39 @@ func (e *Executor) buy(ctx context.Context, o *pending) {
 		e.reject(ctx, t, err.Error())
 		return
 	}
+	if e.PaperDelay > 0 {
+		late, at, ok := e.priceAfter(ctx, t.Mint, t.ReceivedAt.Add(e.PaperDelay))
+		err := stop()
+		if err == nil && !ok {
+			err = errors.New("no price read in time")
+		}
+		if tokens, _, berr := late.BuyOut(ord.SolIn); err == nil && berr == nil && e.PaperMaxPremiumPct > 0 && ord.RefPrice > 0 {
+			if p := curve.PremiumPct(ord.SolIn, tokens, ord.RefPrice); p > e.PaperMaxPremiumPct {
+				err = fmt.Errorf("buy not sent: price is %.1f%% over theirs (limit %.0f%%)", p, e.PaperMaxPremiumPct)
+			}
+		}
+		if err != nil {
+			e.finish(ctx, o, sent, Result{}, err)
+			return
+		}
+		ord.State, ord.At = late, at
+	}
 	res, err := e.Trader.Execute(ctx, ord)
 	e.finish(ctx, o, sent, res, err)
+}
+
+// priceAfter waits for a price of mint from due or later. false: none came within
+// paperPriceWait, and the price is the last one known.
+func (e *Executor) priceAfter(ctx context.Context, mint string, due time.Time) (st curve.State, at time.Time, ok bool) {
+	for {
+		e.mu.Lock()
+		st, at = e.curves[mint], e.curvesAt[mint]
+		e.mu.Unlock()
+		if ok = !at.Before(due); ok || time.Since(due) > paperPriceWait || ctx.Err() != nil {
+			return st, at, ok
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // sell sends one owed sell, sized off what the copy holds now.
@@ -541,8 +580,17 @@ func (e *Executor) sell(ctx context.Context, o *pending) {
 	if e.Sync {
 		sent = o.Trade.ReceivedAt
 	}
+	at := o.Trade.ReceivedAt
+	if e.PaperDelay > 0 {
+		due := at.Add(e.PaperDelay)
+		late, seen, ok := e.priceAfter(ctx, mint, due)
+		st.VSol, st.VTokens, at = late.VSol, late.VTokens, due
+		if ok {
+			at = seen
+		}
+	}
 	res, err := e.Trader.Execute(ctx, Order{ID: o.ID, Key: k, Meta: meta, Mint: mint, Side: model.SideSell, Tokens: tokens, SellPct: sellPct,
-		State: st, At: o.Trade.ReceivedAt})
+		State: st, At: at})
 	e.finish(ctx, o, sent, res, err)
 }
 

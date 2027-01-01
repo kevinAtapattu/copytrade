@@ -22,7 +22,7 @@ const (
 	// are mostly small pump coins, whose price also moves too fast for a cached rate.
 	maxHop   = 0.015
 	fresh    = 2 * time.Minute  // used as is
-	usable   = 5 * time.Minute  // used while a newer one is fetched
+	usable   = 15 * time.Minute // used while a newer one is fetched
 	retry    = 2 * time.Minute  // after a failed fetch
 	keepLast = 30 * time.Minute // when Jupiter can't be reached, an older rate still beats none
 )

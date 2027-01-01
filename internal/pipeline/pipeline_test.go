@@ -152,9 +152,9 @@ func TestEndToEndReplay(t *testing.T) {
 	if b := rotation.FromConfig(c).PromoteBlock(s14, s30); !strings.Contains(b, "one trade") {
 		t.Errorf("lucky promotion block = %q", b)
 	}
-	// Delay matters: the fast flipper's +2s copy loses.
-	if f, _ := ix.Get(roles.Fast, 2, 30); f.PnlUSD >= 0 {
-		t.Errorf("fast flipper +2s pnl %v should be negative", f.PnlUSD)
+	// Delay matters: the fast flipper is refused or loses at +2s.
+	if f, _ := ix.Get(roles.Fast, 2, 30); f.PnlUSD > 0 {
+		t.Errorf("fast flipper +2s pnl %v should not be positive", f.PnlUSD)
 	}
 	if g, _ := ix.Get(roles.Good, 2, 14); g.PnlUSD <= 0 || g.CopyScore <= 0 {
 		t.Errorf("good wallet should score positive: %+v", g)
@@ -325,7 +325,7 @@ func TestSnapshotModeEndToEnd(t *testing.T) {
 	}
 	scores, _ := st.LatestScores(ctx)
 	ix := rotation.Index(scores)
-	if f, _ := ix.Get(roles.Fast, 2, 30); f.PnlUSD >= 0 {
+	if f, _ := ix.Get(roles.Fast, 2, 30); f.PnlUSD > 0 {
 		t.Errorf("fast flipper should lose at +2s in snapshot mode: %v", f.PnlUSD)
 	}
 	fills, _ := st.ListLiveFills(ctx, store.LiveFilter{})

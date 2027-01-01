@@ -29,6 +29,9 @@ func main() {
 		BuyMaxLag:    c.ExecBuyMaxLag, DayLoc: dayLoc(c.AlertTZ),
 		MaxMintUSD: c.MaxMintUSD, BankrollUSD: c.BankrollUSD, MaxDrawdown: c.MaxDrawdown, LiveMinCopies: c.LiveMinCopies,
 	})
+	if !c.LiveTrading {
+		ex.PaperDelay, ex.PaperMaxPremiumPct = time.Duration(c.RotationDelayS)*time.Second, c.ExecMaxPremiumPct
+	}
 	if err := ex.Load(a.Ctx, time.Now()); err != nil {
 		app.Fatal("load executor state", err)
 	}
