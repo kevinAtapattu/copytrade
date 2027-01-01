@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"copytrade/internal/app"
 	"copytrade/internal/bus"
-	"copytrade/internal/curve"
 	"copytrade/internal/exec"
 	"copytrade/internal/model"
 	"copytrade/internal/price"
+	"copytrade/internal/sim"
 	"copytrade/internal/solana"
 )
 
@@ -102,8 +101,7 @@ func main() {
 func buildTrader(live bool, a *app.App) exec.Trader {
 	c := a.Cfg
 	if !live {
-		return exec.Paper{Fees: curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct,
-			NetworkSol: c.BaseFeeSol + c.ExecPriorityFee + c.JitoTipSol}}
+		return exec.Paper{Fees: sim.FeesFrom(c)}
 	}
 	if c.TraderPrivateKey == "" {
 		app.Fatal("LIVE_TRADING=true but TRADER_PRIVATE_KEY is empty", nil)
@@ -117,9 +115,9 @@ func buildTrader(live bool, a *app.App) exec.Trader {
 	if err != nil {
 		app.Fatal("order journal", err)
 	}
-	return &exec.Live{Key: kp, Journal: journal, MaxPremiumPct: c.ExecMaxPremiumPct, RPC: solana.NewRPC(c.SolanaRPCURL), TradeURL: c.PumpPortalTradeURL,
-		SlippagePct: c.ExecSlippagePct, PriorityFee: c.ExecPriorityFee, JitoTipSol: c.JitoTipSol, JitoURL: c.JitoURL, JupiterURL: c.JupiterURL,
-		MaxAttempts: c.ExecMaxAttempts, HTTP: &http.Client{Timeout: 15 * time.Second}, ConfirmWait: 30 * time.Second}
+	l := exec.NewLive(c, kp)
+	l.Journal = journal
+	return l
 }
 
 // dayLoc is the timezone the trading day resets in (the alerts' ALERT_TZ).
@@ -160,8 +158,8 @@ func watchHoldings(a *app.App, ex *exec.Executor, l *exec.Live) {
 // exits of everything open (a copy we can't afford to sell is stuck), and says so.
 func watchBalance(a *app.App, ex *exec.Executor, l *exec.Live) {
 	const (
-		perTx = 0.001  // base + priority fee + Jito tip, with room
-		rent  = 0.0025 // a new token account
+		perTx = 0.001 // base + priority fee + Jito tip, with room
+		rent  = 0.005 // new token accounts: the coin, and the token it is priced in
 	)
 	c := a.Cfg
 	px := price.New(a.Ctx, c.SolUSDFixed, c.SolUSDFallback)

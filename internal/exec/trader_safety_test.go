@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/mr-tron/base58"
 
 	"copytrade/internal/curve"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/solana"
 	"copytrade/internal/store"
 )
@@ -25,7 +27,10 @@ import (
 type chain struct {
 	mu     sync.Mutex
 	calls  map[string]int
-	builds int
+	builds int          // PumpPortal
+	quotes []url.Values // Jupiter
+	out    string       // outAmount of its quotes
+	swaps  int
 	sigs   map[string]bool
 	tx     []byte
 	answer func(method string, n int, params []any) any
@@ -45,6 +50,16 @@ func newChain(t *testing.T, answer func(string, int, []any) any) (*chain, *Live)
 		if r.URL.Path == "/build" {
 			c.builds++
 			w.Write(c.tx)
+			return
+		}
+		if r.URL.Path == "/quote" {
+			c.quotes = append(c.quotes, r.URL.Query())
+			w.Write([]byte(`{"outAmount":"` + c.out + `"}`))
+			return
+		}
+		if r.URL.Path == "/swap" {
+			c.swaps++
+			json.NewEncoder(w).Encode(map[string][]byte{"swapTransaction": c.tx})
 			return
 		}
 		var req struct {
@@ -319,6 +334,79 @@ func TestCheckTx(t *testing.T) {
 	}
 }
 
+// A coin priced in another token is bought and sold through Jupiter only, graduated or
+// not, with the same price check and real fills as any other order.
+func TestRoutedOrdersUseJupiter(t *testing.T) {
+	var l *Live
+	bal := "1000.5"
+	c, l := newChain(t, func(m string, _ int, _ []any) any {
+		switch m {
+		case "getTokenAccountsByOwner":
+			return at(1, []any{map[string]any{"pubkey": "A", "account": map[string]any{"data": map[string]any{"parsed": map[string]any{
+				"info": map[string]any{"tokenAmount": map[string]any{"uiAmountString": bal}}}}}}})
+		case "getSignatureStatuses":
+			return status(100, "confirmed")
+		case "getTransaction":
+			return fillTx(l)
+		}
+		return "sig"
+	})
+	bg := context.Background()
+	o := buyOrder()
+	o.State = curve.State{VSol: 30, VTokens: 1e9, Routed: true}
+	if _, err := l.Execute(bg, o); err == nil || !strings.Contains(err.Error(), "JUPITER_URL") || c.builds != 0 {
+		t.Fatalf("no Jupiter: %v, builds %d", err, c.builds)
+	}
+
+	l.Jupiter = jupiter.NewJupiter(l.RPC.URL)
+	l.Jupiter.Gap, l.JitoTipSol, l.MaxPremiumPct, o.RefPrice = 0, 0.001, 20, 1e-4
+	c.out = "800000000" // 0.1 SOL for 800 tokens: 25% over theirs
+	if _, err := l.Execute(bg, o); err == nil || !strings.Contains(err.Error(), "over theirs") || c.swaps != 0 {
+		t.Fatalf("premium: %v, swaps %d", err, c.swaps)
+	}
+	c.out = "900000000"
+	if res, err := l.Execute(bg, o); err != nil || res.Tokens != 1000 || c.swaps != 1 {
+		t.Fatalf("buy %+v %v, swaps %d", res, err, c.swaps)
+	}
+
+	sell := Order{Mint: txMint, Side: "sell", Tokens: 1000, SellPct: 100, State: curve.State{VSol: 30, VTokens: 1e9, Routed: true}}
+	for _, tc := range []struct {
+		amm         bool
+		pct, tokens float64
+		want        string
+	}{
+		{false, 100, 1000, "1000500000"}, // all of the wallet's tokens, dust included
+		{true, 50, 500, "500000000"},
+		{true, 0, 400.1234569, "400123456"}, // shared token: this copy's count only
+		{false, 0, 2000, "1000500000"},      // never more than we hold
+	} {
+		sell.State.AMM, sell.SellPct, sell.Tokens = tc.amm, tc.pct, tc.tokens
+		if _, err := l.Execute(bg, sell); err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		q := c.quotes[len(c.quotes)-1]
+		if q.Get("amount") != tc.want || q.Get("inputMint") != txMint || q.Get("outputMint") != solana.WSOL {
+			t.Errorf("%+v: quote %v", tc, q)
+		}
+	}
+	swaps := c.swaps
+	bal = "0"
+	if _, err := l.Execute(bg, sell); err == nil || c.swaps != swaps {
+		t.Fatalf("sold nothing: %v", err)
+	}
+
+	bal = "1000"
+	c.tx = ixTx(l.Key.Public, systemProgram, []byte{0, 2}, binary.LittleEndian.AppendUint64([]byte{2, 0, 0, 0}, 5e8)).Raw
+	sent := c.calls["sendTransaction"]
+	sell.Mint = solana.WSOL // the token in ixTx
+	if _, err := l.Execute(bg, sell); err == nil || !strings.Contains(err.Error(), "moves") || c.calls["sendTransaction"] != sent {
+		t.Fatalf("a sell that drains SOL: %v", err)
+	}
+	if c.builds != 0 {
+		t.Fatalf("%d PumpPortal builds", c.builds)
+	}
+}
+
 // A buy is not sent when the curve has run more than the limit past their price.
 func TestPremiumGuard(t *testing.T) {
 	var l *Live
@@ -346,7 +434,6 @@ func TestPremiumGuard(t *testing.T) {
 	if _, err := l.Execute(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
-	o.State.AMM, l.JupiterURL = true, "http://unused"
 	if err := l.checkPremium(o, 0); err == nil {
 		t.Fatal("no quote must not pass")
 	}

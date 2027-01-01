@@ -314,7 +314,8 @@ func (e *Executor) HandleTrade(ctx context.Context, t model.Trade) {
 		e.curves[t.Mint] = t.State()
 		delete(e.migrated, t.Mint)
 	case !model.Priced(t.Pool):
-		if !e.curves[t.Mint].AMM {
+		// Unpriced is about this trade only: the next one may have a rate again.
+		if t.Pool != model.PoolUnpriced && !e.curves[t.Mint].AMM {
 			e.migrated[t.Mint] = true
 		}
 	case t.VSol > 0 && t.VTokens > 0 && !e.curves[t.Mint].AMM:
@@ -401,8 +402,10 @@ func (e *Executor) buyStopLocked(k string, t model.Trade) string {
 		return "can't read or save the safety settings: " + e.stateErr.Error()
 	case e.killed:
 		return "kill switch on"
+	case t.Pool == model.PoolUnpriced:
+		return "no SOL price for the token this coin is priced in"
 	case e.migrated[t.Mint]:
-		return "not on a SOL bonding curve (migrated or non-SOL quote)"
+		return "graduated, and its PumpSwap price is not known yet"
 	case e.Risk.MinTargetSol > 0 && t.SolAmount < e.Risk.MinTargetSol:
 		return fmt.Sprintf("their buy was only %.3f SOL (we copy %.2f SOL+)", t.SolAmount, e.Risk.MinTargetSol)
 	case e.Risk.MaxOpenPositions > 0 && open >= e.Risk.MaxOpenPositions:
@@ -432,18 +435,15 @@ func (e *Executor) run(key string, job func()) {
 	if !ok {
 		ch = make(chan func(), 16)
 		e.workers[key] = ch
-		go e.worker(key, ch)
+		// Lives for the process; there is one per traded wallet+token, which stays small.
+		go func() {
+			for j := range ch {
+				j()
+			}
+		}()
 	}
 	e.mu.Unlock()
 	ch <- job
-}
-
-// worker runs jobs for one wallet+token in order. Workers live for the process;
-// there is one per traded wallet+token, which stays small.
-func (e *Executor) worker(_ string, ch chan func()) {
-	for j := range ch {
-		j()
-	}
 }
 
 // buy sends one reserved buy.
@@ -521,12 +521,20 @@ func (e *Executor) sell(ctx context.Context, o *pending) {
 	}
 	meta := o.meta()
 	e.mu.Unlock()
-	if !st.AMM && e.Store != nil {
+	if !st.AMM {
 		// No PumpSwap trade seen since start (or the token migrated meanwhile): the
-		// stored pool says where it trades now, so the sell isn't built for a
-		// completed bonding curve.
-		if tok, ok, err := e.Store.GetToken(ctx, mint); err == nil && ok && tok.Pool == model.PoolPumpSwap {
-			st.AMM = true
+		// stored token says where it trades now and in what, so the sell isn't built for
+		// a completed bonding curve or for SOL on a coin priced in another token.
+		tok, ok, err := e.Store.GetToken(ctx, mint)
+		if err != nil && !st.Valid() {
+			slog.Warn("sell waits, can't tell where the coin trades", "mint", mint, "err", err)
+			e.mu.Lock()
+			e.retryLaterLocked(ctx, o)
+			e.mu.Unlock()
+			return
+		}
+		if err == nil && ok {
+			st.AMM, st.Routed = tok.Pool == model.PoolPumpSwap, st.Routed || tok.QuoteMint != ""
 		}
 	}
 	sent := time.Now()

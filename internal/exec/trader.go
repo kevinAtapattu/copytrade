@@ -5,7 +5,6 @@ package exec
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,13 +12,14 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
 	"github.com/mr-tron/base58"
 
+	"copytrade/internal/config"
 	"copytrade/internal/curve"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/solana"
 )
 
@@ -85,9 +85,7 @@ func (p Paper) Execute(_ context.Context, o Order) (Result, error) {
 
 // Live builds the tx with PumpPortal's local trade API, signs it locally, sends it
 // through our RPC (or Jito), waits for confirmation, and reads the real fill.
-// Buys on graduated (PumpSwap) tokens are built with Jupiter instead: PumpPortal
-// prices them without the pool's virtual SOL reserve, so on a fresh pool its max
-// spend is far too low and the buy fails on-chain (see docs/DECISIONS.md).
+// Two kinds of order are built with Jupiter instead, see jupiter().
 type Live struct {
 	Key         solana.Keypair
 	RPC         *solana.RPC
@@ -96,13 +94,26 @@ type Live struct {
 	PriorityFee float64
 	JitoTipSol  float64
 	JitoURL     string
-	JupiterURL  string // swap API base, e.g. https://lite-api.jup.ag/swap/v1; "" = PumpPortal for everything
+	Jupiter     *jupiter.Jupiter // nil = PumpPortal for everything, and no coins priced in another token
 	MaxAttempts int
 	HTTP        *http.Client
 	ConfirmWait time.Duration
 	// MaxPremiumPct skips a buy that would pay more than this much over RefPrice. 0 = off.
 	MaxPremiumPct float64
 	Journal       *Journal // nil = orders don't survive a crash and aren't deduplicated
+}
+
+// NewLive sets up the live trader from config, without a Journal.
+func NewLive(c config.Config, key solana.Keypair) *Live {
+	l := &Live{Key: key, RPC: solana.NewRPC(c.SolanaRPCURL), TradeURL: c.PumpPortalTradeURL, SlippagePct: c.ExecSlippagePct,
+		MaxPremiumPct: c.ExecMaxPremiumPct, PriorityFee: c.ExecPriorityFee, JitoTipSol: c.JitoTipSol, JitoURL: c.JitoURL,
+		MaxAttempts: c.ExecMaxAttempts, HTTP: &http.Client{Timeout: 15 * time.Second}, ConfirmWait: 30 * time.Second}
+	if c.JupiterURL != "" {
+		l.Jupiter = jupiter.NewJupiter(c.JupiterURL)
+		l.Jupiter.SlippageBps, l.Jupiter.HTTP = int(c.ExecSlippagePct*100), l.HTTP
+		l.Jupiter.Gap = 0 // orders don't queue behind each other
+	}
+	return l
 }
 
 func (l *Live) Mode() string { return "live" }
@@ -158,7 +169,7 @@ func (l *Live) build(ctx context.Context, o Order, owner string) (*solana.Tx, bo
 	req.PublicKey = owner
 	if l.JitoTipSol > 0 {
 		body, _ := json.Marshal([]tradeReq{req})
-		data, err := l.call(ctx, http.MethodPost, l.TradeURL, body)
+		data, err := l.call(ctx, body)
 		if err == nil {
 			var txs []string
 			if err := json.Unmarshal(data, &txs); err != nil || len(txs) == 0 {
@@ -175,7 +186,7 @@ func (l *Live) build(ctx context.Context, o Order, owner string) (*solana.Tx, bo
 		req.PriorityFee = l.PriorityFee
 	}
 	body, _ := json.Marshal(req)
-	data, err := l.call(ctx, http.MethodPost, l.TradeURL, body)
+	data, err := l.call(ctx, body)
 	if err != nil {
 		return nil, false, fmt.Errorf("trade-local %w", err)
 	}
@@ -183,51 +194,54 @@ func (l *Live) build(ctx context.Context, o Order, owner string) (*solana.Tx, bo
 	return tx, false, err
 }
 
-func (l *Live) jupiter(o Order) bool { return o.Side == "buy" && o.State.AMM && l.JupiterURL != "" }
+// jupiter says whether o is built with Jupiter. PumpPortal prices buys on graduated
+// (PumpSwap) tokens without the pool's virtual SOL reserve, so on a fresh pool its max
+// spend is far too low and the buy fails on-chain (see docs/DECISIONS.md). And it can't
+// be trusted to trade SOL for a coin priced in another token.
+func (l *Live) jupiter(o Order) bool {
+	return o.State.Routed || o.Side == "buy" && o.State.AMM && l.Jupiter != nil
+}
 
-// buildJupiter gets a quote for SolIn SOL -> mint and the swap tx for it. Jupiter
-// is sent through our RPC even when Jito is on (its tx carries no tip).
+// buildJupiter gets a quote for o between SOL and the coin and the swap tx for it.
+// Jupiter is sent through our RPC even when Jito is on (its tx carries no tip).
 func (l *Live) buildJupiter(ctx context.Context, o Order, owner string) (*solana.Tx, error) {
-	q := url.Values{"inputMint": {wsol}, "outputMint": {o.Mint}, "amount": {strconv.FormatInt(int64(o.SolIn*solana.LamportsPerSol), 10)},
-		"slippageBps": {strconv.Itoa(int(l.SlippagePct * 100))}}
-	quote, err := l.call(ctx, http.MethodGet, l.JupiterURL+"/quote?"+q.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("jupiter quote: %w", err)
+	if l.Jupiter == nil {
+		return nil, &fatalErr{errors.New("coin is priced in another token than SOL, which needs JUPITER_URL")}
 	}
-	if l.MaxPremiumPct > 0 {
-		var qr struct {
-			OutAmount string `json:"outAmount"`
+	in, out, amount := solana.WSOL, o.Mint, uint64(o.SolIn*solana.LamportsPerSol)
+	if o.Side == "sell" {
+		in, out = o.Mint, solana.WSOL
+		bal, _, err := l.RPC.OwnerTokenBalance(ctx, owner, o.Mint)
+		if err != nil {
+			return nil, fmt.Errorf("token balance: %w", hideURL(err))
 		}
-		_ = json.Unmarshal(quote, &qr)
-		out, _ := strconv.ParseFloat(qr.OutAmount, 64) // pump.fun tokens have 6 decimals
-		if err := l.checkPremium(o, out/1e6); err != nil {
+		amount = uint64(math.Round(bal * 1e6)) // pump.fun tokens have 6 decimals
+		if o.SellPct < 99.9 {
+			amount = min(amount, uint64(o.Tokens*1e6))
+		}
+		if amount == 0 {
+			return nil, errors.New("no tokens in the wallet to sell")
+		}
+	}
+	quote, err := l.Jupiter.Quote(ctx, in, out, amount)
+	if err != nil {
+		return nil, err
+	}
+	if o.Side == "buy" && l.MaxPremiumPct > 0 {
+		if err := l.checkPremium(o, float64(quote.OutAmount)/1e6); err != nil {
 			return nil, err
 		}
 	}
-	body, _ := json.Marshal(map[string]any{"quoteResponse": json.RawMessage(quote), "userPublicKey": owner, "wrapAndUnwrapSol": true,
-		"dynamicComputeUnitLimit": true, "prioritizationFeeLamports": map[string]any{"priorityLevelWithMaxLamports": map[string]any{
-			"maxLamports": int64(l.PriorityFee * solana.LamportsPerSol), "priorityLevel": "veryHigh"}}})
-	data, err := l.call(ctx, http.MethodPost, l.JupiterURL+"/swap", body)
-	if err != nil {
-		return nil, fmt.Errorf("jupiter swap: %w", err)
-	}
-	var sr struct {
-		SwapTransaction string `json:"swapTransaction"`
-	}
-	if err := json.Unmarshal(data, &sr); err != nil || sr.SwapTransaction == "" {
-		return nil, fmt.Errorf("jupiter swap: no transaction: %s", truncate(string(data), 200))
-	}
-	raw, err := base64.StdEncoding.DecodeString(sr.SwapTransaction)
+	raw, err := l.Jupiter.Swap(ctx, quote, owner, int64(l.PriorityFee*solana.LamportsPerSol))
 	if err != nil {
 		return nil, err
 	}
 	return solana.ParseTx(raw)
 }
 
-const wsol = "So11111111111111111111111111111111111111112"
-
-func (l *Live) call(ctx context.Context, method, u string, body []byte) ([]byte, error) {
-	hr, _ := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+// call asks PumpPortal to build a tx.
+func (l *Live) call(ctx context.Context, body []byte) ([]byte, error) {
+	hr, _ := http.NewRequestWithContext(ctx, http.MethodPost, l.TradeURL, bytes.NewReader(body))
 	hr.Header.Set("Content-Type", "application/json")
 	resp, err := l.HTTP.Do(hr)
 	if err != nil {
@@ -236,7 +250,7 @@ func (l *Live) call(ctx context.Context, method, u string, body []byte) ([]byte,
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", resp.Status, truncate(string(data), 200))
+		return nil, fmt.Errorf("%s: %.200s", resp.Status, data)
 	}
 	return data, nil
 }
@@ -637,11 +651,4 @@ func landed(st solana.SigStatus) (bool, error) {
 func round(f float64, d int) float64 {
 	v, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'f', d, 64), 64)
 	return v
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }

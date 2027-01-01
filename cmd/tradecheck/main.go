@@ -1,10 +1,11 @@
 // Command tradecheck verifies the live trading path without spending anything.
-// It asks PumpPortal for the exact buy and sell transactions the executor would
-// send, signs them like the executor does, and has the RPC node simulate them
+// It asks PumpPortal or Jupiter for the exact buy and sell transactions the executor
+// would send, signs them like the executor does, and has the RPC node simulate them
 // against current chain state. Nothing is ever sent.
 //
 // It runs each check on a token still on the bonding curve and on one that
-// graduated to PumpSwap, picked from tokens a tracked wallet holds right now:
+// graduated to PumpSwap, each priced in SOL and in another token, picked from tokens
+// a tracked wallet holds right now:
 //   - our buy, signed by our key (with no TRADER_PRIVATE_KEY, a throwaway key that
 //     is never saved or funded, so that check stops at "no SOL")
 //   - the same buy built for the tracked wallet, which has SOL, so it must succeed
@@ -35,10 +36,7 @@ import (
 	"copytrade/internal/solana"
 )
 
-var (
-	failed bool
-	db0    *pgx.Conn
-)
+var failed bool
 
 func check(name string, ok bool, detail string) {
 	mark := "PASS"
@@ -55,7 +53,7 @@ type pick struct {
 
 func main() {
 	c := config.Load()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
 	key, funded := c.TraderPrivateKey != "", true
@@ -73,10 +71,10 @@ func main() {
 	fmt.Printf("LIVE_TRADING=%v, size $%.0f, slippage %.0f%%, key: %s\n\n", c.LiveTrading, c.ExecSizeUSD, c.ExecSlippagePct,
 		map[bool]string{true: "TRADER_PRIVATE_KEY " + kp.PublicBase58(), false: "none set, using a throwaway key (never saved or funded)"}[key])
 
-	rpc := solana.NewRPC(c.SolanaRPCURL)
+	l := exec.NewLive(c, kp)
+	l.MaxPremiumPct = 0 // no trade of theirs to compare with
+	rpc := l.RPC
 	rpc.RPS = 2
-	l := &exec.Live{Key: kp, RPC: rpc, TradeURL: c.PumpPortalTradeURL, SlippagePct: c.ExecSlippagePct,
-		PriorityFee: c.ExecPriorityFee, JitoTipSol: c.JitoTipSol, JitoURL: c.JitoURL, JupiterURL: c.JupiterURL, HTTP: solana.NewRPC("").Client}
 
 	db, err := pgx.Connect(ctx, c.DatabaseURL)
 	if err != nil {
@@ -84,17 +82,24 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close(ctx)
-	db0 = db
-	for _, pool := range []string{"pump", model.PoolPumpSwap} {
-		p, err := find(ctx, db, rpc, pool)
+	for _, kind := range []struct {
+		pool   string
+		routed bool
+	}{{"pump", false}, {model.PoolPumpSwap, false}, {"pump", true}, {model.PoolPumpSwap, true}} {
+		p, err := find(ctx, db, rpc, kind.pool, kind.routed)
+		pool := kind.pool
+		if kind.routed {
+			pool += ", priced in another token"
+		}
 		if err != nil {
 			check(pool+": pick a held token", false, err.Error())
 			continue
 		}
 		fmt.Printf("%s: %s, held by %s\n", pool, p.mint, p.wallet)
-		// AMM is set the way the executor sets it from the trade stream; it picks the builder.
-		buy := exec.Order{Mint: p.mint, Side: model.SideBuy, SolIn: c.ExecSizeUSD / p.solUSD, State: curve.State{AMM: pool == model.PoolPumpSwap}}
-		sell := exec.Order{Mint: p.mint, Side: model.SideSell, SellPct: 100}
+		// Set the way the executor sets it from the trade stream; it picks the builder.
+		st := curve.State{AMM: kind.pool == model.PoolPumpSwap, Routed: kind.routed}
+		buy := exec.Order{Mint: p.mint, Side: model.SideBuy, SolIn: c.ExecSizeUSD / p.solUSD, State: st}
+		sell := exec.Order{Mint: p.mint, Side: model.SideSell, SellPct: 100, State: st}
 
 		r, err := l.DryRun(ctx, buy, "")
 		switch {
@@ -111,7 +116,7 @@ func main() {
 		r, err = l.DryRun(ctx, sell, p.wallet)
 		check(pool+": sell 100% as a holder", err == nil && r.Err == "", result2(r, err))
 		// When two copies share a token we sell one copy's exact token count.
-		half := exec.Order{Mint: p.mint, Side: model.SideSell, Tokens: p.buyTokens / 2}
+		half := exec.Order{Mint: p.mint, Side: model.SideSell, Tokens: p.buyTokens / 2, State: st}
 		r, err = l.DryRun(ctx, half, p.wallet)
 		check(pool+fmt.Sprintf(": sell exactly %.0f tokens as a holder", half.Tokens), err == nil && r.Err == "", result2(r, err))
 
@@ -122,7 +127,7 @@ func main() {
 			p.buySig[:8], -bc.SolDelta, bc.TokenDelta, p.buySol, errStr(err)))
 		fmt.Println()
 	}
-	expiry(ctx, l, rpc, c, funded)
+	expiry(ctx, db, l, rpc, c, funded)
 
 	calls, _ := rpc.Calls()
 	fmt.Printf("RPC calls used: %d. Nothing was sent.\n", calls)
@@ -132,9 +137,9 @@ func main() {
 }
 
 // expiry checks the late-buy cancel against the real chain.
-func expiry(ctx context.Context, l *exec.Live, rpc *solana.RPC, c config.Config, funded bool) {
+func expiry(ctx context.Context, db *pgx.Conn, l *exec.Live, rpc *solana.RPC, c config.Config, funded bool) {
 	fmt.Printf("late-buy cancel (EXEC_BUY_MAX_LAG=%s):\n", c.ExecBuyMaxLag)
-	p, err := find(ctx, db0, rpc, "pump")
+	p, err := find(ctx, db, rpc, "pump", false)
 	if err != nil {
 		check("late buy: pick a token", false, err.Error())
 		return
@@ -171,17 +176,16 @@ func expiry(ctx context.Context, l *exec.Live, rpc *solana.RPC, c config.Config,
 	fmt.Println()
 }
 
-// find picks the newest token on pool that a tracked wallet bought and still holds.
 // find picks a recent open paper copy whose wallet still holds the token (so it
 // can stand in as a seller) and whose buy was paid in SOL, like ours. Some wallets
 // buy with USDC through a router; their SOL barely moves.
-func find(ctx context.Context, db *pgx.Conn, rpc *solana.RPC, pool string) (pick, error) {
+func find(ctx context.Context, db *pgx.Conn, rpc *solana.RPC, pool string, routed bool) (pick, error) {
 	rows, err := db.Query(ctx, `select distinct on (p.opened_at, p.wallet, p.mint) p.wallet, p.mint, t.pool, b.signature, b.sol_amount, b.token_amount, p.sol_usd
 		from sim_positions p join tokens t on t.mint = p.mint
 		join lateral (select signature, sol_amount, token_amount from target_trades where wallet = p.wallet and mint = p.mint and side = 'buy'
 			and signature not like '%:%' order by received_at desc limit 1) b on true
-		where p.status = 'open' and p.delay_s = 2 and t.pool = $1
-		order by p.opened_at desc limit 10`, pool)
+		where p.status = 'open' and p.delay_s = 2 and t.pool = $1 and (t.quote_mint <> '') = $2
+		order by p.opened_at desc limit 10`, pool, routed)
 	if err != nil {
 		return pick{}, err
 	}

@@ -2,9 +2,9 @@
 package jupiter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,28 +15,13 @@ import (
 	"time"
 )
 
-// Quote is what a swap of InAmount would give.
+// Quote is what a swap of the asked amount would give.
 type Quote struct {
-	InAmount  uint64
 	OutAmount uint64
-	Route     string // e.g. "Raydium CLMM > Pump.fun"
+	raw       json.RawMessage // the whole answer, which Swap needs back
 }
 
-// Quoter prices a swap. Amounts are raw units (lamports for SOL).
-type Quoter interface {
-	Quote(ctx context.Context, inMint, outMint string, amount uint64) (Quote, error)
-}
-
-// NoRouteError is a swap Jupiter refuses (TOKEN_NOT_TRADABLE, NO_ROUTES_FOUND...).
-type NoRouteError struct {
-	Code string
-	Msg  string
-}
-
-func (e *NoRouteError) Error() string { return e.Code + ": " + e.Msg }
-
-// Jupiter calls the free quote API, at most one request per Gap across all
-// callers, with one retry on 429.
+// Jupiter calls the free swap API, at most one request per Gap across all callers.
 type Jupiter struct {
 	Base        string // e.g. https://lite-api.jup.ag/swap/v1
 	SlippageBps int
@@ -70,82 +55,76 @@ func (j *Jupiter) wait(ctx context.Context) error {
 	}
 }
 
+// Quote prices a swap. Amounts are raw units (lamports for SOL). It tries once more
+// when Jupiter is busy or unreachable.
 func (j *Jupiter) Quote(ctx context.Context, inMint, outMint string, amount uint64) (Quote, error) {
 	q := url.Values{"inputMint": {inMint}, "outputMint": {outMint}, "amount": {strconv.FormatUint(amount, 10)},
 		"slippageBps": {strconv.Itoa(j.SlippageBps)}}
 	u := j.Base + "/quote?" + q.Encode()
-	for try := 0; ; try++ {
-		if err := j.wait(ctx); err != nil {
-			return Quote{}, err
-		}
-		qt, retry, err := j.get(ctx, u)
-		if !retry || try > 0 {
-			return qt, err
-		}
+	data, again, err := j.do(ctx, http.MethodGet, u, nil)
+	if again {
 		select {
 		case <-ctx.Done():
 			return Quote{}, ctx.Err()
 		case <-time.After(time.Second):
 		}
+		data, _, err = j.do(ctx, http.MethodGet, u, nil)
 	}
+	if err != nil {
+		return Quote{}, fmt.Errorf("jupiter quote: %w", err)
+	}
+	var r struct {
+		OutAmount uint64 `json:"outAmount,string"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil || r.OutAmount == 0 {
+		return Quote{}, fmt.Errorf("jupiter quote: no output amount: %.200s", data)
+	}
+	return Quote{OutAmount: r.OutAmount, raw: data}, nil
 }
 
-func (j *Jupiter) get(ctx context.Context, u string) (Quote, bool, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+// Swap builds the unsigned transaction for q, for owner to sign, paying at most
+// maxPriority lamports of priority fee. It only builds: nothing is sent. It is not
+// tried again here, since a later try should start from a new quote.
+func (j *Jupiter) Swap(ctx context.Context, q Quote, owner string, maxPriority int64) ([]byte, error) {
+	body, _ := json.Marshal(map[string]any{"quoteResponse": q.raw, "userPublicKey": owner, "wrapAndUnwrapSol": true,
+		"dynamicComputeUnitLimit": true, "prioritizationFeeLamports": map[string]any{"priorityLevelWithMaxLamports": map[string]any{
+			"maxLamports": maxPriority, "priorityLevel": "veryHigh"}}})
+	data, _, err := j.do(ctx, http.MethodPost, j.Base+"/swap", body)
+	if err != nil {
+		return nil, fmt.Errorf("jupiter swap: %w", err)
+	}
+	var r struct {
+		SwapTransaction []byte `json:"swapTransaction"` // base64
+	}
+	if err := json.Unmarshal(data, &r); err != nil || len(r.SwapTransaction) == 0 {
+		return nil, fmt.Errorf("jupiter swap: no transaction: %.200s", data)
+	}
+	return r.SwapTransaction, nil
+}
+
+// do makes one request. again: it failed in a way that may pass.
+func (j *Jupiter) do(ctx context.Context, method, u string, body []byte) (data []byte, again bool, err error) {
+	if err := j.wait(ctx); err != nil {
+		return nil, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := j.HTTP.Do(req)
 	if err != nil {
-		return Quote{}, true, err
+		return nil, true, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return Quote{}, true, fmt.Errorf("jupiter: %s", resp.Status)
+	data, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, true, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		var e struct {
-			Error     string `json:"error"`
-			ErrorCode string `json:"errorCode"`
-		}
-		if json.Unmarshal(data, &e) == nil && e.ErrorCode != "" {
-			return Quote{}, false, &NoRouteError{Code: e.ErrorCode, Msg: e.Error}
-		}
-		return Quote{}, false, fmt.Errorf("jupiter: %s: %.200s", resp.Status, data)
+		return nil, resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, fmt.Errorf("%s: %.200s", resp.Status, data)
 	}
-	return parseQuote(data)
-}
-
-func parseQuote(data []byte) (Quote, bool, error) {
-	var r struct {
-		InAmount  string `json:"inAmount"`
-		OutAmount string `json:"outAmount"`
-		RoutePlan []struct {
-			SwapInfo struct {
-				Label string `json:"label"`
-			} `json:"swapInfo"`
-		} `json:"routePlan"`
-	}
-	if err := json.Unmarshal(data, &r); err != nil {
-		return Quote{}, false, fmt.Errorf("jupiter: bad quote: %w", err)
-	}
-	in, _ := strconv.ParseUint(r.InAmount, 10, 64)
-	out, err := strconv.ParseUint(r.OutAmount, 10, 64)
-	if err != nil || out == 0 {
-		return Quote{}, false, &NoRouteError{Code: "ZERO_OUT", Msg: "quote has no output amount"}
-	}
-	var labels []string
-	for _, p := range r.RoutePlan {
-		labels = append(labels, p.SwapInfo.Label)
-	}
-	return Quote{InAmount: in, OutAmount: out, Route: strings.Join(labels, " > ")}, false, nil
-}
-
-// ReasonOf is the skip reason for a failed quote.
-func ReasonOf(err error) string {
-	var nr *NoRouteError
-	if errors.As(err, &nr) {
-		return nr.Code
-	}
-	return "QUOTE_FAILED"
+	return data, false, nil
 }
 
 // Symbol is the short name of a token, like NVDAx. "" if Jupiter doesn't know it.
@@ -155,23 +134,15 @@ func (j *Jupiter) Symbol(ctx context.Context, mint string) (string, error) {
 		return "", err
 	}
 	u.Path, u.RawQuery = "/tokens/v2/search", url.Values{"query": {mint}}.Encode()
-	if err := j.wait(ctx); err != nil {
-		return "", err
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	resp, err := j.HTTP.Do(req)
+	data, _, err := j.do(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("jupiter tokens: %w", err)
 	}
-	defer resp.Body.Close()
 	var found []struct {
 		ID     string `json:"id"`
 		Symbol string `json:"symbol"`
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("jupiter tokens: %s", resp.Status)
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&found); err != nil {
+	if err := json.Unmarshal(data, &found); err != nil {
 		return "", err
 	}
 	for _, t := range found {

@@ -23,6 +23,7 @@ import (
 
 	"copytrade/internal/bus"
 	"copytrade/internal/curve"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/model"
 	"copytrade/internal/price"
 	"copytrade/internal/solana"
@@ -372,19 +373,16 @@ func TestLiveBuysGraduatedTokensThroughJupiter(t *testing.T) {
 		}
 	}))
 	defer jup.Close()
-	l := &Live{Key: kp, TradeURL: pp.URL, JupiterURL: jup.URL, SlippagePct: 15, PriorityFee: 0.0005, HTTP: http.DefaultClient}
+	l := &Live{Key: kp, TradeURL: pp.URL, Jupiter: jupiter.NewJupiter(jup.URL), SlippagePct: 15, PriorityFee: 0.0005, HTTP: http.DefaultClient}
 	owner := kp.PublicBase58()
 	ctx := context.Background()
 
 	if _, _, err := l.build(ctx, Order{Mint: "MINT", Side: "buy", SolIn: 0.25, State: curve.State{VSol: 30, VTokens: 1e9, AMM: true}}, owner); err != nil {
 		t.Fatal(err)
 	}
-	if pumpportal.Load() != 0 || quote.Get("outputMint") != "MINT" || quote.Get("amount") != "250000000" || quote.Get("slippageBps") != "1500" ||
+	if pumpportal.Load() != 0 || quote.Get("outputMint") != "MINT" || quote.Get("amount") != "250000000" || quote.Get("inputMint") != solana.WSOL ||
 		swap["userPublicKey"] != owner || swap["quoteResponse"] == nil {
 		t.Fatalf("graduated buy: pumpportal %d quote %v swap %v", pumpportal.Load(), quote, swap)
-	}
-	if !l.jupiter(Order{Side: "buy", State: curve.State{AMM: true}}) || l.jupiter(Order{Side: "sell", State: curve.State{AMM: true}}) {
-		t.Fatal("only graduated buys use jupiter")
 	}
 	for _, o := range []Order{
 		{Mint: "MINT", Side: "buy", SolIn: 0.25, State: curve.State{VSol: 30, VTokens: 1e9}},              // bonding curve buy
@@ -397,6 +395,84 @@ func TestLiveBuysGraduatedTokensThroughJupiter(t *testing.T) {
 	if pumpportal.Load() != 2 {
 		t.Fatalf("pumpportal builds %d, want 2", pumpportal.Load())
 	}
+}
+
+// Coins priced in another token are ordinary: bought, stopped out and sold like any
+// other, but each way costs the extra swap. Without a rate they are not bought.
+func TestRoutedCoinIsCopied(t *testing.T) {
+	ex, st := setup(t, Risk{SizeUSD: 25, MaxOpenPositions: 5, StopLossPct: 50})
+	p := ex.Trader.(Paper)
+	p.Fees.HopPct = 2
+	rec := &recorder{Paper: p}
+	ex.Trader = rec
+	ctx := context.Background()
+	routed := func(sig, mint, side string, vsol float64, at time.Duration, target bool) model.Trade {
+		tr := trd(sig, "LIVE", mint, side, vsol, at, target, 1e6, 0)
+		tr.QuoteMint = "NVDAx"
+		return tr
+	}
+	none := routed("n", "M1", "buy", 40, 0, true)
+	none.Pool = model.PoolUnpriced
+	ex.HandleTrade(ctx, none)
+	if f := fills(st); f["buy:rejected"] != 1 {
+		t.Fatalf("no rate: %v", f)
+	}
+	ex.HandleTrade(ctx, trd("s", "LIVE", "SOLCOIN", "buy", 40, time.Second, true, 1e6, 1e6))
+	ex.HandleTrade(ctx, routed("a", "M1", "buy", 40, time.Second, true)) // a rate again
+	ex.HandleTrade(ctx, routed("b", "M1", "buy", 15, time.Minute, false))
+	fs, _ := st.ListLiveFills(ctx, store.LiveFilter{})
+	got := map[string]model.LiveFill{}
+	for _, f := range fs {
+		if f.Status == "filled" {
+			got[f.Mint+f.Side+f.Reason] = f
+		}
+	}
+	plain, buy, stop := got["SOLCOINbuycopy"], got["M1buycopy"], got["M1sellstop_loss"]
+	if plain.TokenAmount == 0 || buy.TokenAmount == 0 || stop.TokenAmount != buy.TokenAmount {
+		t.Fatalf("fills %+v", fs)
+	}
+	if more := (buy.FeesSol - plain.FeesSol) / buy.SolAmount; more < 0.018 || more > 0.02 {
+		t.Fatalf("extra fee %.4f, want about 2%%", more)
+	}
+	if last := rec.orders[len(rec.orders)-1]; !last.State.Routed || last.Side != "sell" {
+		t.Fatalf("last order %+v", last)
+	}
+}
+
+// After a restart with no price the stored token says how the coin trades. While that
+// can't be read the sell waits, since a wrong guess would sell it for another token.
+func TestUnpricedSellAfterRestartIsRouted(t *testing.T) {
+	ctx := context.Background()
+	st := &blindStore{Memory: store.NewMemory()}
+	st.UpsertTokenFromTrade(ctx, model.Trade{Mint: "M", Pool: model.PoolUnpriced, QuoteMint: "NVDAx", ReceivedAt: t0})
+	st.UpsertLivePosition(ctx, model.LivePosition{ID: "p", Mode: "paper", Wallet: "W", Mint: "M", Status: model.PosOpen, TokensHeld: 100, OpenedAt: t0})
+	rec := &recorder{}
+	ex := New(rec, st, bus.NewMemory(), price.Fixed(150), Risk{})
+	ex.Sync, ex.SellRetryEvery = true, time.Hour
+	if err := ex.Load(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	st.blind = true
+	if err := ex.ManualSell(ctx, "p", 100, t0); err != nil || len(rec.orders) != 0 || !ex.orders[0].waiting {
+		t.Fatalf("err %v orders %+v", err, rec.orders)
+	}
+	st.blind = false
+	if err := ex.ManualSell(ctx, "p", 100, t0); err != nil || len(rec.orders) != 1 || !rec.orders[0].State.Routed {
+		t.Fatalf("err %v orders %+v", err, rec.orders)
+	}
+}
+
+// blindStore can't read tokens while blind.
+type blindStore struct {
+	*store.Memory
+	blind bool
+}
+
+func (b *blindStore) GetToken(ctx context.Context, mint string) (model.Token, bool, error) {
+	if b.blind {
+		return model.Token{}, false, errors.New("db down")
+	}
+	return b.Memory.GetToken(ctx, mint)
 }
 
 type recorder struct {
