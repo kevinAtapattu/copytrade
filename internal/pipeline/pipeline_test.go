@@ -156,8 +156,10 @@ func TestEndToEndReplay(t *testing.T) {
 	if f, _ := ix.Get(roles.Fast, 2, 30); f.PnlUSD >= 0 {
 		t.Errorf("fast flipper +2s pnl %v should be negative", f.PnlUSD)
 	}
-	if g, _ := ix.Get(roles.Good, 2, 14); g.PnlUSD <= 0 || g.Score <= 0 {
+	if g, _ := ix.Get(roles.Good, 2, 14); g.PnlUSD <= 0 || g.CopyScore <= 0 {
 		t.Errorf("good wallet should score positive: %+v", g)
+	} else if g.HistoryDays == 0 || g.HistoryWins == 0 || !g.HistoryPartial {
+		t.Errorf("good wallet should carry its own record, partial without a scan: %+v", g)
 	}
 
 	// Executor (paper) copied the draw wallet while it was live and the good wallet after promotion.

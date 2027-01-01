@@ -20,6 +20,9 @@ import (
 // ScoreAndRotate computes a score snapshot, then applies promotion/demotion rules.
 func ScoreAndRotate(ctx context.Context, st store.Store, b bus.Bus, c config.Config, now time.Time) ([]model.Score, []rotation.Change, error) {
 	sc := score.Scorer{Store: st, P: score.Params{SizeUSD: c.CopySizeUSD, BankrollUSD: c.BankrollUSD, Fees: sim.FeesFrom(c)}}
+	sc.History = func(ctx context.Context, wallet string, now time.Time) (score.History, error) {
+		return traderHistory(ctx, st, sc.P.Fees, wallet, now)
+	}
 	scores, err := sc.Run(ctx, now)
 	if err != nil {
 		return nil, nil, err
