@@ -68,12 +68,22 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const api = month === thisMonth ? range : other;
 
   if (!range.data) return range.error ? <Err error={range.error} /> : <div className="empty">Loading...</div>;
+  const scan = range.data.coverage;
+  const scanDate = (at: string) => new Date(at).toLocaleString("en-CA", { timeZone: range.data!.timezone, dateStyle: "medium", timeStyle: "short" });
+  const coverage = wallet && <p className="sub">
+    {scan ? <>
+      <strong>{scan.complete ? "Scan complete" : "Partial scan"}</strong>
+      {scan.covered_from ? ` · ${scanDate(scan.covered_from)} – ${scanDate(scan.run_at)} ET` : " · No verified date range"}
+      {scan.tx_errors > 0 && ` · ${scan.tx_errors} unreadable transactions`}.
+      {" "}Only supported pump.fun and PumpSwap trades are included. Earlier records may come from tracking.
+    </> : "Tracked records only. No completed scan on file."}
+  </p>;
   if (!first || !last || !month) {
     return (
       <div className="card"><div className="empty">
         {wallet ? <>No closed trades on record for {name} yet.</> : <>No real trades on record for your wallet yet. Pick a trader above to see theirs.</>}
         {range.data.unmatched > 0 && <> {unmatchedNote(range.data.unmatched)}</>}
-      </div></div>
+      </div>{coverage}</div>
     );
   }
 
@@ -89,6 +99,7 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   return (
     <>
       <Err {...api} />
+      {coverage}
       <div className="card cal-hist">
         <div className="cal-head">
           <select value={month} onChange={(e) => go(e.target.value)} aria-label="Month">
