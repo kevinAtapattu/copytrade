@@ -50,16 +50,17 @@ type historyItem struct {
 }
 
 type historyResult struct {
-	Month      string         `json:"month"`
-	Timezone   string         `json:"timezone"`
-	Days       []historyDay   `json:"days"`
-	FirstDate  *string        `json:"first_date"` // over all months, unmatched included
-	LastDate   *string        `json:"last_date"`
-	Unmatched  int            `json:"unmatched"`   // results left out this month
-	Gaps       map[string]int `json:"gaps"`        // unmatched by reason
-	USDMissing int            `json:"usd_missing"` // matched results with no SOL price this month
-	FeesIn     bool           `json:"fees_included"`
-	Truncated  bool           `json:"truncated"` // more trades stored than we could read
+	Coverage   *store.HistoryCoverage `json:"coverage,omitempty"`
+	Month      string                 `json:"month"`
+	Timezone   string                 `json:"timezone"`
+	Days       []historyDay           `json:"days"`
+	FirstDate  *string                `json:"first_date"` // over all months, unmatched included
+	LastDate   *string                `json:"last_date"`
+	Unmatched  int                    `json:"unmatched"`   // results left out this month
+	Gaps       map[string]int         `json:"gaps"`        // unmatched by reason
+	USDMissing int                    `json:"usd_missing"` // matched results with no SOL price this month
+	FeesIn     bool                   `json:"fees_included"`
+	Truncated  bool                   `json:"truncated"` // more trades stored than we could read
 }
 
 // round6 keeps sub-cent amounts, so a month summed from its days is right to the cent.
@@ -236,5 +237,14 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	}
 	res := buildHistory(items, month, loc)
 	res.Truncated = truncated
+	if h, ok := s.Store.(interface {
+		LatestCoverage(context.Context, string) (*store.HistoryCoverage, error)
+	}); ok {
+		res.Coverage, err = h.LatestCoverage(ctx, wallet)
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+	}
 	writeJSON(w, 200, res)
 }

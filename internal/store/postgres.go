@@ -756,3 +756,23 @@ func lim(n int) int {
 	}
 	return n
 }
+
+// HistoryCoverage describes the latest scan, not all activity for the address.
+type HistoryCoverage struct {
+	RunAt       time.Time  `json:"run_at"`
+	CoveredFrom *time.Time `json:"covered_from"`
+	Complete    bool       `json:"complete"`
+	Errors      int        `json:"tx_errors"`
+}
+
+func (p *Postgres) LatestCoverage(ctx context.Context, wallet string) (*HistoryCoverage, error) {
+	var c HistoryCoverage
+	err := p.pool.QueryRow(ctx, `SELECT run_at, covered_from, complete, tx_errors FROM history_coverage WHERE wallet=$1 ORDER BY run_at DESC LIMIT 1`, wallet).Scan(&c.RunAt, &c.CoveredFrom, &c.Complete, &c.Errors)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
