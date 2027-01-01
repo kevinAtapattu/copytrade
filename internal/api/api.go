@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,20 +84,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/executor/positions/{id}/sell", s.sellPosition)
 	m.HandleFunc("GET /api/stream", s.stream)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
-	return cors(m)
-}
-
-func cors(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		h.ServeHTTP(w, r)
-	})
+	// Other websites must not be able to trigger writes from Kevin's browser. Requests
+	// without browser headers (the dashboard proxy, curl) pass.
+	return http.NewCrossOriginProtection().Handler(m)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -126,8 +116,49 @@ type point struct {
 
 type openPos struct {
 	model.SimPosition
-	MarkPnlUSD float64 `json:"mark_pnl_usd"`
-	LastPrice  float64 `json:"last_price"`
+	mark
+	LastPrice float64 `json:"last_price"`
+}
+
+// staleMark is how old a token's last trade can be before its price is flagged.
+const staleMark = 15 * time.Minute
+
+// mark is what an open position would make if sold now, after fees, and how far
+// to trust it. PnlUSD is nil when we have no price for the token.
+type mark struct {
+	PnlUSD *float64   `json:"mark_pnl_usd,omitempty"`
+	At     *time.Time `json:"mark_at,omitempty"` // the token's last trade
+	Stale  bool       `json:"mark_stale,omitempty"`
+}
+
+// value is score.Value, except an open position whose token has no price counts as
+// even (like the executor's daily limit) instead of a total loss.
+func value(p model.SimPosition, tok *model.Token, fees curve.Fees, now time.Time) (score.Outcome, mark) {
+	o := score.Value(p, tok, fees, now)
+	if o.Closed {
+		return o, mark{}
+	}
+	if p.TokensHeld <= 0 { // nothing left to price
+		return o, mark{PnlUSD: &o.PnlUSD}
+	}
+	if tok == nil || !(curve.State{VSol: tok.VSol, VTokens: tok.VTokens}).Valid() {
+		o.PnlUSD = 0
+		return o, mark{}
+	}
+	// On a pool we can't price, trades keep coming but the reserves are frozen.
+	stale := !model.Priced(tok.Pool) || now.Sub(tok.LastTradeAt) > staleMark
+	return o, mark{PnlUSD: &o.PnlUSD, At: &tok.LastTradeAt, Stale: stale}
+}
+
+// markCounts says how many open positions have no price, or an old one.
+type markCounts struct{ unpriced, stale int }
+
+func (c *markCounts) add(m mark) {
+	if m.PnlUSD == nil {
+		c.unpriced++
+	} else if m.Stale {
+		c.stale++
+	}
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -162,21 +193,42 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fees := sim.FeesFrom(s.Cfg)
-	toks := s.tokenCache(ctx)
+	execMode := s.viewMode(r)
+	live, err := s.Store.ListLivePositions(ctx, store.LiveFilter{Mode: execMode, Since: now.AddDate(0, 0, -90)})
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	var mints []string
+	for _, p := range ps {
+		if inScope[p.Wallet] {
+			mints = append(mints, p.Mint)
+		}
+	}
+	for _, p := range live {
+		mints = append(mints, p.Mint)
+	}
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	var outs []score.Outcome
 	var open []openPos
 	openPnl, openCost := 0.0, 0.0
+	var marks, execMarks markCounts
 	for _, p := range ps {
 		if !inScope[p.Wallet] {
 			continue
 		}
 		tok := toks(p.Mint)
-		o := score.Value(p, tok, fees, now)
+		o, m := value(p, tok, fees, now)
 		outs = append(outs, o)
 		if p.Status == model.PosOpen {
 			openPnl += o.PnlUSD
 			openCost += p.CostSol * p.SolUSD
-			op := openPos{SimPosition: p, MarkPnlUSD: o.PnlUSD}
+			marks.add(m)
+			op := openPos{SimPosition: p, mark: m}
 			if tok != nil {
 				op.LastPrice = tok.LastPrice
 			}
@@ -210,8 +262,6 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	execMode := s.viewMode(r)
-	live, _ := s.Store.ListLivePositions(ctx, store.LiveFilter{Mode: execMode, Since: now.AddDate(0, 0, -90)})
 	var execOuts []score.Outcome
 	// The auto-trader's own numbers, same day boundary as above: the overview's
 	// "real money" view.
@@ -220,7 +270,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	var execAll, execWeek float64
 	var execSince *time.Time
 	for _, p := range live {
-		o := valueLive(p, toks(p.Mint), fees, now)
+		o, m := value(liveAsSim(p), toks(p.Mint), fees, now)
 		execOuts = append(execOuts, o)
 		execAll += o.PnlUSD
 		if !o.At.Before(now.AddDate(0, 0, -7)) {
@@ -232,9 +282,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case p.Status == model.PosOpen:
-			v := o.PnlUSD
-			execOpen = append(execOpen, execPos{LivePosition: p, MarkPnlUSD: &v})
-			et["open_usd"] = et["open_usd"].(float64) + v
+			execMarks.add(m)
+			execOpen = append(execOpen, execPos{LivePosition: p, mark: m})
+			et["open_usd"] = et["open_usd"].(float64) + o.PnlUSD
 			et["open_cost_usd"] = et["open_cost_usd"].(float64) + p.CostSol*p.SolUSD
 			et["open"] = et["open"].(int) + 1
 		case o.Closed && !o.At.Before(day):
@@ -245,6 +295,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	et["open_unpriced"], et["open_stale"] = execMarks.unpriced, execMarks.stale
 	var liveWallets []string
 	for _, wl := range wallets {
 		if wl.Status == model.StatusLive {
@@ -254,7 +305,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"delay": delay, "scope": scope, "wallet_counts": counts, "bankroll_usd": s.Cfg.BankrollUSD,
 		"pnl":            map[string]float64{"day": sum(day), "week": sum(now.AddDate(0, 0, -7)), "month": sum(now.AddDate(0, -1, 0)), "all": sum(time.Time{})},
-		"today":          map[string]any{"closed_usd": dayClosed, "closed": dayN, "won": dayWon, "open_usd": openPnl, "open_cost_usd": openCost, "open": len(open), "tz": loc.String()},
+		"today":          map[string]any{"closed_usd": dayClosed, "closed": dayN, "won": dayWon, "open_usd": openPnl, "open_cost_usd": openCost, "open": len(open), "open_unpriced": marks.unpriced, "open_stale": marks.stale, "tz": loc.String()},
 		"equity":         dailySeries(outs),
 		"exec_equity":    dailySeries(execOuts),
 		"open_positions": open,
@@ -295,10 +346,6 @@ func (s *Server) walletInfo(ctx context.Context, mode string) map[string]any {
 	return v
 }
 
-func valueLive(p model.LivePosition, tok *model.Token, fees curve.Fees, now time.Time) score.Outcome {
-	return score.Value(liveAsSim(p), tok, fees, now)
-}
-
 // liveAsSim views an auto-trader position as a paper one, so the same valuing,
 // calendar and their-result code applies to real money.
 func liveAsSim(p model.LivePosition) model.SimPosition {
@@ -334,20 +381,19 @@ func copysign(a, b float64) float64 {
 	return a
 }
 
-func (s *Server) tokenCache(ctx context.Context) func(string) *model.Token {
-	cache := map[string]*model.Token{}
-	return func(mint string) *model.Token {
-		if t, ok := cache[mint]; ok {
-			return t
-		}
-		t, ok, _ := s.Store.GetToken(ctx, mint)
-		if !ok {
-			cache[mint] = nil
-			return nil
-		}
-		cache[mint] = &t
-		return &t
+// tokens loads mints in one query and returns a lookup (nil for a token we don't have).
+func (s *Server) tokens(ctx context.Context, mints []string) (func(string) *model.Token, error) {
+	slices.Sort(mints)
+	m, err := s.Store.GetTokens(ctx, slices.Compact(mints))
+	if err != nil {
+		return nil, err
 	}
+	return func(mint string) *model.Token {
+		if t, ok := m[mint]; ok {
+			return &t
+		}
+		return nil
+	}, nil
 }
 
 // ---- wallets
@@ -406,17 +452,24 @@ func (s *Server) wallets(w http.ResponseWriter, r *http.Request) {
 	sps, _ := s.Store.ListSimPositions(ctx, store.SimFilter{Since: since})
 	ttBy, psBy := map[string][]model.Trade{}, map[string][]model.SimPosition{}
 	dayAgo := now.Add(-24 * time.Hour)
+	var mints []string
 	for _, t := range tts {
+		mints = append(mints, t.Mint)
 		ttBy[t.Trader] = append(ttBy[t.Trader], t)
 		if row := rows[t.Trader]; row != nil && !t.ReceivedAt.Before(dayAgo) && !strings.HasPrefix(t.Signature, ingest.SignaturePrefix) {
 			row.Trades24h++
 		}
 	}
 	for _, p := range sps {
+		mints = append(mints, p.Mint)
 		psBy[p.Wallet] = append(psBy[p.Wallet], p)
 	}
 	fees := sim.FeesFrom(s.Cfg)
-	toks := s.tokenCache(ctx)
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	for addr, row := range rows {
 		_, row.Compare = compare.Build(ttBy[addr], psBy[addr], toks, fees, now)
 	}
@@ -567,13 +620,28 @@ func (s *Server) walletDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	ps, _ := s.Store.ListSimPositions(ctx, store.SimFilter{Wallet: addr, Since: now.AddDate(0, 0, -30)})
 	fees := sim.FeesFrom(s.Cfg)
-	toks := s.tokenCache(ctx)
+	// Them vs us needs every trade on each token, not just the latest page: with only
+	// the last 200 a token's early buys drop out and its sells look like a huge return.
+	cmpTrades, _ := s.Store.ListTargetTrades(ctx, store.TradeFilter{Wallet: addr, Since: now.AddDate(0, 0, -30)})
+	var mints []string
+	for _, p := range ps {
+		mints = append(mints, p.Mint)
+	}
+	for _, t := range cmpTrades {
+		mints = append(mints, t.Mint)
+	}
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	curves := map[string][]point{}
 	for _, d := range model.Delays {
 		var outs []score.Outcome
 		for _, p := range ps {
 			if p.DelayS == d {
-				outs = append(outs, score.Value(p, toks(p.Mint), fees, now))
+				o, _ := value(p, toks(p.Mint), fees, now)
+				outs = append(outs, o)
 			}
 		}
 		curves[strconv.Itoa(d)] = dailySeries(outs)
@@ -585,9 +653,6 @@ func (s *Server) walletDetail(w http.ResponseWriter, r *http.Request) {
 			myRots = append(myRots, x)
 		}
 	}
-	// Them vs us needs every trade on each token, not just the latest page: with only
-	// the last 200 a token's early buys drop out and its sells look like a huge return.
-	cmpTrades, _ := s.Store.ListTargetTrades(ctx, store.TradeFilter{Wallet: addr, Since: now.AddDate(0, 0, -30)})
 	cmpRows, cmpSum := compare.Build(cmpTrades, ps, toks, fees, now)
 	writeJSON(w, 200, map[string]any{"wallet": wl, "scores": mine, "score_history": history, "equity": curves,
 		"trades": rows, "positions": ps, "rotations": myRots, "compare": cmpRows, "compare_summary": cmpSum})
@@ -736,7 +801,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.Now()
-	kill, _, _ := s.Store.GetSetting(ctx, store.SettingKillSwitch)
+	kill, _, err := s.Store.GetSetting(ctx, store.SettingKillSwitch)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	dayStop, _, err := s.Store.GetSetting(ctx, store.SettingDayStop)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	view := s.viewMode(r)
 	fills, err := s.Store.ListLiveFills(ctx, store.LiveFilter{Mode: view, Limit: qInt(r, "limit", 200)})
 	if err != nil {
@@ -744,23 +818,38 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.attachSim(ctx, fills)
-	pos, _ := s.Store.ListLivePositions(ctx, store.LiveFilter{Mode: view, Since: now.AddDate(0, 0, -30)})
+	pos, err := s.Store.ListLivePositions(ctx, store.LiveFilter{Mode: view, Since: now.AddDate(0, 0, -30)})
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	// What each open position would sell for now, after fees: the number to judge
 	// a "Sell now" by.
 	fees := sim.FeesFrom(s.Cfg)
-	toks := s.tokenCache(ctx)
+	var mints []string
+	for _, p := range pos {
+		if p.Status == model.PosOpen {
+			mints = append(mints, p.Mint)
+		}
+	}
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	rows := make([]execPos, len(pos))
+	var marks markCounts
+	openSpot := 0.0 // open copies as the daily limit sees them: latest price, no exit fees
 	for i, p := range pos {
 		rows[i].LivePosition = p
 		if p.Status != model.PosOpen {
 			continue
 		}
-		if tok := toks(p.Mint); tok != nil && p.TokensHeld > 0 {
-			st := curve.State{VSol: tok.VSol, VTokens: tok.VTokens, AMM: tok.Pool == model.PoolPumpSwap}
-			if f, err := curve.Sell(st, p.TokensHeld, fees); err == nil {
-				v := (p.ProceedsSol + max(f.SolAmount, 0) - p.CostSol) * p.SolUSD
-				rows[i].MarkPnlUSD = &v
-			}
+		tok := toks(p.Mint)
+		_, rows[i].mark = value(liveAsSim(p), tok, fees, now)
+		marks.add(rows[i].mark)
+		if tok != nil && tok.VTokens > 0 {
+			openSpot += (p.ProceedsSol + curve.State{VSol: tok.VSol, VTokens: tok.VTokens}.Price()*p.TokensHeld - p.CostSol) * p.SolUSD
 		}
 	}
 	// Same day as the executor's daily loss limit and the alerts (ALERT_TZ midnight).
@@ -795,6 +884,9 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 		// mode: what the executor is running now; view: which results this response shows
 		"mode": s.runMode(), "view": view, "kill_switch": kill == "on", "fills": fills, "positions": rows,
 		"day_realized_usd": dayPnl, "daily_loss_limit_usd": s.Cfg.DailyLossLimitUSD,
+		// day_result_usd is what the limit is checked against: realized today plus open copies
+		"day_result_usd": dayPnl + openSpot, "day_stopped": dayStop == view+":"+day.Format("2006-01-02"),
+		"open_unpriced": marks.unpriced, "open_stale": marks.stale,
 		"max_open_positions": s.Cfg.MaxOpenPositions, "stop_loss_pct": s.Cfg.StopLossPct, "size_usd": s.Cfg.ExecSizeUSD,
 		// positive = worse than simulated
 		"avg_gap_vs_sim_pct": avgGap, "gap_samples": gapN,
@@ -862,7 +954,7 @@ func (s *Server) kill(w http.ResponseWriter, r *http.Request) {
 
 type execPos struct {
 	model.LivePosition
-	MarkPnlUSD *float64 `json:"mark_pnl_usd,omitempty"` // open only: PnL if sold now
+	mark // open only
 }
 
 // sellPosition asks the executor to sell part or all of an open position now.

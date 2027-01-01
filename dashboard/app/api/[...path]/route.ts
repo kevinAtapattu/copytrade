@@ -4,7 +4,23 @@ export const dynamic = "force-dynamic";
 
 const API = () => process.env.API_URL || "http://localhost:8080";
 
+// Another website's page must not be able to trigger writes through us. Same rule as the
+// Go API: trust Sec-Fetch-Site, else compare Origin to Host (browsers leave Sec-Fetch-Site
+// out on plain http, e.g. a phone on a Tailscale IP). Neither header: not a browser.
+function crossOrigin(req: Request) {
+  const site = req.headers.get("sec-fetch-site");
+  if (site) return site !== "same-origin" && site !== "none";
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  // "null" (sandboxed pages) doesn't parse, so it is refused.
+  return !URL.canParse(origin) || new URL(origin).host !== req.headers.get("host");
+}
+
 async function proxy(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
+  const write = req.method !== "GET" && req.method !== "HEAD";
+  if (write && crossOrigin(req)) {
+    return Response.json({ error: "cross-origin request refused" }, { status: 403 });
+  }
   const { path } = await ctx.params;
   const url = new URL(req.url);
   const target = `${API()}/api/${path.join("/")}${url.search}`;
@@ -14,7 +30,7 @@ async function proxy(req: Request, ctx: { params: Promise<{ path: string[] }> })
     cache: "no-store",
     signal: req.signal,
   };
-  if (req.method !== "GET" && req.method !== "HEAD") {
+  if (write) {
     init.body = await req.text();
   }
   try {

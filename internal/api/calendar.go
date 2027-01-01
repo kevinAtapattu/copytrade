@@ -295,10 +295,19 @@ func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fees := sim.FeesFrom(s.Cfg)
-	toks := s.tokenCache(ctx)
+	// Only tokens we copied: their other trades never reach the calendar.
+	var mints []string
+	for _, p := range ps {
+		mints = append(mints, p.Mint)
+	}
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
 	outs := make([]score.Outcome, len(ps))
 	for i, p := range ps {
-		outs[i] = score.Value(p, toks(p.Mint), fees, now)
+		outs[i], _ = value(p, toks(p.Mint), fees, now)
 	}
 	// Their return per token, from their own trades (compare does the same for the wallet page).
 	tts, err := s.Store.ListTargetTrades(ctx, store.TradeFilter{Wallet: wallet, Since: since.AddDate(0, 0, -1)})
