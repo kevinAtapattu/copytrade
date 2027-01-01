@@ -1,13 +1,13 @@
 # How a wallet qualifies
 
-What a wallet must show before we copy it with real money, and what sends it back. Replaces the promotion rules under "Scorer + rotation" in DECISIONS.md. Code: `internal/score`, `internal/rotation`, `internal/jobs/drift.go`. All rules judge paper copies at `ROTATION_DELAY_S` (+2s).
+What a wallet must show before we copy it with real money, and what sends it back. Replaces the promotion rules under "Scorer + rotation" in DECISIONS.md. Code: `internal/score`, `internal/rotation`, `internal/jobs/drift.go`, `internal/jobs/history.go`. All rules judge paper copies at `ROTATION_DELAY_S` (+2s), except the one on the trader's own losses.
 
 The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 
 ## Joining the bench
 - **Discovery:** early-buyer hits on `DISCOVERY_MIN_HITS` (2) different 5x tokens. Only hits found in the last 30 days count.
 - **Leaderboard:** ranked by the low end of the 95% range for the true win rate (Wilson), then profit. 16-0 ranks below 555-76.
-- **Full bench:** the lowest 14d scores go first. A score is multiplied by `n / (n + 20)`, where n is closed trades, so a thin record sits near 0, like an untested wallet.
+- **Full bench:** the lowest 14d scores go first. A score is multiplied by `n / (n + 20)`, where n is closed trades, so a thin record sits near 0, like an untested wallet. That applies to the paper part. The trader's own part (below) is added as is.
 
 ## What the numbers mean
 - **Fresh marks:** an open copy's price is stale when the token's last price is over 15 minutes old, missing, or on a pool we can't price. A stale copy keeps its loss, but only gains already sold for count.
@@ -15,6 +15,24 @@ The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 - **Days:** copies are grouped by the UTC day they opened.
 - **Best day out:** PnL without the best day, next to the existing PnL without the best trade.
 - **Low estimate (`lower_roi`):** average return per copy minus 1.53 standard errors, about the bottom of a one-sided 90% range. Each day is one sample, because copies from the same day move together. 1.53 is the t value for 5 days, slightly strict with more.
+
+## The trader's own record
+What the wallet made at its own size, from tracked trades plus the ones `wallethistory` backfilled, 14 and 30 days. It ranks wallets and can rule one out. It never helps one go live.
+
+- `copy_score` is the paper score alone. Every paper gate uses it.
+- `history_score` is the trader's own record, from -5 to +3.
+- `score = copy_score + history_score * 20 / (20 + closed copies)`. With no copies, `score` is the history alone and is provisional. With no history, `score` equals `copy_score`.
+
+`history_score = limit * steadiness * trust`, rounded to 2 decimals:
+- **Limit:** 3 for a gain, 5 for a loss. A trader's profit may not survive our delay, so it earns less than a loss costs.
+- **Steadiness (0 to 1):** the total divided by 1.53 standard errors, days as samples, at most 1. The best coin is left out (the worst, for a loss), and the total must hold without the biggest day too, or it is 0.
+- **Gains pay first** for venue fees on every trade and for coins bought in the window and not sold, counted as worthless. Losses use sales alone.
+- **Trust:** `days / (days + 7)`, times the share of sales with a known result, halved when the record is partial.
+- **It is 0** with under 5 days of matched sales, under 10 wins plus losses, more unknown sales than known, or no matched sale in the last 7 days.
+
+Stored next to it: `history_pnl_sol` (before fees), `history_days`, `history_wins` and `history_losses` (per coin per UTC day), `history_gaps` (sales with no known result), `history_partial`.
+
+**Partial** means no scan proves the whole window: none ran, the latest one had errors, stopped early, read token transfers only, started after the window did, or is over 7 days old.
 
 ## Gates
 Checked at every scorer run. "Start" begins the holdout, "live" is needed at promotion.
@@ -27,9 +45,10 @@ Checked at every scorer run. "Start" begins the holdout, "live" is needed at pro
 | 14d and 30d PnL | above 0 | same |
 | 14d PnL without best trade, and without best day | above 0 | same |
 | 30d low estimate | above 0 | same |
-| 14d score | above 0 | same |
+| 14d `copy_score` | above 0 | same |
 | 14d drawdown | under 25% (`MAX_DRAWDOWN`) | same |
 | Stale open copies in 14d | at most 10% of copies | same |
+| Trader's own 30d `history_score` | above -2, ignored if partial | same |
 | No drift (below) | yes | yes |
 | Holdout passed | | yes |
 
@@ -51,11 +70,12 @@ Each check compares the last 7 days with the 23 before. Drift demotes a live wal
   - Live wallets: the last 14 days, only since going live.
   - Bench wallets: the last 90 days. Paper profit alone can't bring back a wallet that lost real money until those losses age out. "Make live" on the dashboard still can.
 
-The older demotion rules stay: negative 14d PnL or score, or drawdown at the limit. A wallet made live by hand is still held for 24 hours unless it hits the drawdown limit.
+The older demotion rules stay: negative 14d PnL or `copy_score`, or drawdown at the limit. A wallet made live by hand is still held for 24 hours unless it hits the drawdown limit.
 
 ## Limits
 - The thresholds are judgement calls, not fitted to our data. Review them once 20+ wallets have finished a holdout.
+- The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in other tokens are left out. The calendar counts days in Toronto time, this in UTC.
+- A complete scan vouches for 7 days after it, though a paused wallet or a stream outage can lose trades in that time.
 - With 50 wallets screened at about 90%, a few will look good by luck. The holdout is there to catch them, and it is short enough to let some through.
 - Paper copies on non-SOL coins (`nonsol_copies`) are not scored. Only the share of such coins is used.
 - If price marks pause (`RPC_DAILY_MAX`), open gains stop counting after 15 minutes. That can hold back a promotion, or demote a live wallet whose profit is mostly unsold.
-- `distinct_days`, `pnl_ex_best_day_usd`, `lower_roi` and `stale_marks` are recomputed each run and not stored, so the API does not show them with Postgres.
