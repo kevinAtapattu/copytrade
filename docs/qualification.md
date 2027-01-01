@@ -42,7 +42,7 @@ It replays the wallet's own trades, tracked plus backfilled:
 
 **Order:** Promising first, then the total without the best coin. Can't follow comes after those, Too little data last.
 
-Checked on 2027-01-01 against a separate Python replay of the same 50 wallets: same signs for all, usually within 5%. The rest is the median instead of the mean for the typical premium, the PumpSwap fee, and using only the wallet's own trades for exit prices.
+Checked on 2027-01-01 against a separate Python replay of the same 50 wallets: same signs for all, 39 of 50 within 10%. The rest is the median instead of the mean for the typical premium, the PumpSwap fee, and using only the wallet's own trades for exit prices.
 
 ## The trader's own record
 What the wallet made at its own size, from tracked trades plus the ones `wallethistory` backfilled, 14 and 30 days. It ranks wallets and can rule one out. It never helps one go live.
