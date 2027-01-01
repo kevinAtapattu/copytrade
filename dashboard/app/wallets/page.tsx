@@ -2,12 +2,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Confirm, Freshness, Notice, useStale } from "@/app/executor/parts";
-import { Col, Seg, Table } from "@/components/ui";
+import { Col, Seg, Stat, Table } from "@/components/ui";
 import { CompareSummary, Score, Wallet, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, short, spct, ssol, usd } from "@/lib/format";
 import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
 import { MakeLive } from "./MakeLive";
-import { LAST, missing, noHistory, record, scoreParts } from "./score";
+import { LAST, PROOF_COPIES, missing, noHistory, scoreParts, tally } from "./score";
 import { useWalletActions } from "./useWalletActions";
 import s from "./wallets.module.css";
 
@@ -43,10 +43,10 @@ export default function WalletsPage() {
     { key: "rank", label: "#", num: true, render: (r) => <span className="muted">{rankOf.get(r.address) ?? ""}</span> },
     { key: "wallet", label: "Wallet", render: (r) => (<>
       <Link href={`/wallets/${r.address}`} title={r.address}>
-        {r.label ? <><b>{r.label}</b> <span className="mono muted hide-sm">{short(r.address)}</span></> : <span className="mono">{short(r.address)}</span>}
+        {r.label ? <b>{r.label}</b> : <span className="mono">{short(r.address)}</span>}
       </Link>
-      {r.quiet && <> <span className="badge" title={help("lowData")}>low-data</span></>}
-      {!more && (() => { const h = parts(r); return <span className={`${s.under} ${s.phone}`}>{h?.days ? <>Their trades: <span className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span>, {record(h)}</> : noHistory(h)}</span>; })()}
+      {r.quiet && <span className="hide-sm"> <span className="badge" title={help("lowData")}>low-data</span></span>}
+      {!more && <span className={`${s.under} ${s.phone}`}>{(() => { const t = parts(r)?.total; return t === undefined ? "No score yet" : `Score ${num(t)}`; })()}</span>}
     </>) },
     { key: "score", label: "Score", help: `${help("score")} ${help("provisional")}`, num: true, sort: (r) => parts(r)?.total ?? LAST,
       render: (r) => {
@@ -54,21 +54,22 @@ export default function WalletsPage() {
         if (h?.total === undefined) return <span className="muted">Not enough data</span>;
         return <><b className={pnlClass(h.total)}>{num(h.total)}</b>{h.provisional && <span className={s.under} title={`Provisional: ${missing(h).join(", ")}`}>provisional</span>}</>;
       } },
-    { key: "hist", label: "Their past trades", help: help("history"), num: true, sort: (r) => parts(r)?.pnlSol ?? LAST,
+    { key: "hist", label: "They made", help: `Last ${win} days. ${help("history")}`, num: true, sort: (r) => parts(r)?.pnlSol ?? LAST,
       render: (r) => {
         const h = parts(r);
         if (!h?.days) return <span className="muted">{noHistory(h)}</span>;
-        return <><span className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span><span className={s.under}>{record(h)}</span></>;
+        return <><span className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span><span className={s.under}>{h.wins}W {h.losses}L<span className="hide-sm">, {h.days} day{h.days === 1 ? "" : "s"}</span>{h.partial && ", partial"}</span></>;
       } },
-    { key: "tot", label: `Our total +${delay}s`, help: "What all our $25 paper copies of this wallet made in the last 14 days, closed plus open.", num: true, sort: (r) => r.compare?.our_pnl_usd?.[String(delay)] ?? -1e9,
-      render: (r) => { const v = r.compare?.our_pnl_usd?.[String(delay)]; return v == null ? <span className="muted">-</span> : <span className={pnlClass(v)}>{usd(v, true)}</span>; } },
+    { key: "tot", label: "Our copies made", help: `What all our $25 paper copies of this wallet made in the last 14 days, ${delay}s late, after fees, closed plus open.`, num: true, sort: (r) => r.compare?.our_pnl_usd?.[String(delay)] ?? -1e9,
+      render: (r) => { const v = r.compare?.our_pnl_usd?.[String(delay)]; const n = r.compare?.copied?.[String(delay)] ?? 0;
+        return v == null || !n ? <span className="muted">No copies</span> : <><span className={pnlClass(v)}>{usd(v, true)}</span><span className={s.under}>{n} {n === 1 ? "copy" : "copies"}{n < PROOF_COPIES && ", too few"}</span></>; } },
     { key: "pnl", label: `Paper PnL ${win}d`, help: help("simPnl"), num: true, sort: (r) => sc(r)?.pnl_usd ?? -1e9, render: (r) => <span className={pnlClass(sc(r)?.pnl_usd)}>{usd(sc(r)?.pnl_usd, true)}</span> },
     { key: "exbest", label: "Without best trade", help: help("exBest"), num: true, sort: (r) => sc(r)?.pnl_ex_best_usd ?? -1e9,
       render: (r) => <span className={pnlClass(sc(r)?.pnl_ex_best_usd)}>{usd(sc(r)?.pnl_ex_best_usd, true)}{sc(r)?.lucky_trade ? " (lucky)" : ""}</span> },
     { key: "vs", label: "Them vs us (14d)", help: help("themVsUs"), num: true, sort: (r) => r.compare?.our_avg_pct?.[String(delay)] ?? -1e9,
       render: (r) => {
         const c = r.compare, d = String(delay), n = c?.copied?.[d] ?? 0;
-        if (!c || !n) return <span className="muted">{c?.tokens ? `${c.tokens} tokens, no copies yet` : "no trades yet"}</span>;
+        if (!c || !n) return <span className="muted">{c?.tokens ? `${c.tokens} tokens, no copies yet` : "-"}</span>;
         return (
           <span title={`Average return per token over the ${n} tokens we copied at +${delay}s. Them = their own trades; us = our $25 paper copy after delay, fees and slippage.`}>
             <span className={pnlClass(c.their_same_pct[d])}>{spct(c.their_same_pct[d])}</span>
@@ -108,12 +109,13 @@ export default function WalletsPage() {
   ];
   // Core columns first; the rest behind "More columns" so a new trader isn't buried.
   // Status lives in the section headings (Live / Watching); it's a column only under More columns.
-  const core = new Set(["rank", "wallet", "tot", "vs", "win", "t24", "hold", "score", "hist", "act"]);
-  // Phones keep the name, the number ranked by and the action; the wallet's page has the rest.
-  const phone = new Set(["wallet", rankBy === "score" ? "score" : "tot", "act"]);
-  const shown = more ? cols : cols.filter((c) => core.has(c.key)).map((c) => ({ ...c, hideSm: !phone.has(c.key) }));
+  const core = new Set(["rank", "wallet", "tot", "vs", "t24", "score", "hist", "act"]);
+  // Phones keep what they made next to what our copies made. Live wallets swap the first for Stop live;
+  // the wallet's page has the rest.
+  const shown = (phone: string[]) => more ? cols : cols.filter((c) => core.has(c.key)).map((c) => ({ ...c, hideSm: !phone.includes(c.key) }));
   const live = ranked((data ?? []).filter((r) => r.status === "live"));
   const rest = ranked((data ?? []).filter((r) => r.status !== "live"));
+  const sum = tally(rest.map(sc));
   const rankOf = new Map<string, number>();
   [live, rest].forEach((list) => list.forEach((r, i) => rankOf.set(r.address, i + 1)));
   return (
@@ -148,12 +150,16 @@ export default function WalletsPage() {
       {done && <Notice onDismiss={clearDone}>{done}</Notice>}
       <div className="card" style={{ marginBottom: 14 }}>
         <h3><span className="term" title={help("liveWallet")}>Live</span> ({live.length})</h3>
-        <Table rows={live} cols={shown} rowKey={(r) => r.address} loading={loading}
+        <Table rows={live} cols={shown(["wallet", "tot", "act"])} rowKey={(r) => r.address} loading={loading}
           empty="No live wallets yet. Make a wallet live once it has stayed profitable on paper for 2+ weeks." />
       </div>
       <div className="card" style={{ marginBottom: 14 }}>
         <h3><span className="term" title={help("watching")}>Watching</span> ({rest.length})</h3>
-        <Table rows={rest} cols={shown} rowKey={(r) => r.address} loading={loading} empty="No wallets yet. Add one below, or let Discovery find some." />
+        {rest.length > 0 && <div className={`grid stats ${s.tally}`}>
+          <Stat label="Making money themselves" value={`${sum.winning} of ${sum.known}`} hint={`their own trades, last ${win} days, not our profit`} />
+          <Stat label="Proven by our paper copies" value={`${sum.proven} of ${rest.length}`} hint={`in profit over ${PROOF_COPIES}+ closed copies, ${sum.copied} copied lately`} />
+        </div>}
+        <div className={more ? "" : s.list}><Table rows={rest} cols={shown(["wallet", "hist", "tot"])} rowKey={(r) => r.address} loading={loading} empty="No wallets yet. Add one below, or let Discovery find some." /></div>
       </div>
       <details className="card">
         <summary>Add a wallet to watch</summary>

@@ -11,7 +11,7 @@ export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
   const e14 = evidence(s14), e30 = evidence(s30), copy = scoreParts(s14)?.copy;
   // undefined: not recorded, so neither passed nor failed.
   const checks: [ok: boolean | undefined, text: string][] = [
-    [s30 && s30.active_days >= 14, s30 ? `${num(s30.active_days, 1)} days of history, needs 14` : "Days of history"],
+    [s30 && s30.active_days >= 14, s30 ? `${num(s30.active_days, 1)} days watched, needs 14` : "Days watched"],
     [s14 && s14.closed >= 10, s14 ? `${s14.closed} closed copies in 14 days, needs 10` : "Closed copies in 14 days"],
     [e14 && e14.days >= 7, e14 ? `Closed copies from ${e14.days} different days, needs 7` : "Closed copies from different days"],
     [s14 && s14.pnl_usd > 0, s14 ? `${usd(s14.pnl_usd, true)} paper profit in 14 days` : "Paper profit in 14 days"],

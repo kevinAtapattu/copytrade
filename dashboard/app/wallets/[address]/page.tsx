@@ -43,7 +43,7 @@ export default function WalletDetail() {
       <div className={w.head}>
         <div>
           <h2>{data ? name : "Wallet"}</h2>
-          {data && status && <p><span className={`badge ${status === "paused" ? "bench" : status}`} title={STATUS_HELP[status]}>{STATUS_LABEL[status] ?? status}</span> Last trade {ago(data.wallet.last_trade_at)}, found by {data.wallet.source}</p>}
+          {data && status && <p><span className={`badge ${status === "paused" ? "bench" : status}`} title={STATUS_HELP[status]}>{STATUS_LABEL[status] ?? status}</span> {data.wallet.last_trade_at ? `Last trade ${ago(data.wallet.last_trade_at)}, found` : "Found"} by {data.wallet.source}</p>}
           <a className="mono addr muted" href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer" title="Open on Solscan">{address}</a>
         </div>
         <div className={w.buttons}>
@@ -59,12 +59,17 @@ export default function WalletDetail() {
       {(stale || error) && <Freshness {...{ updatedAt, error, stale, reload }} />}
 
       <div className={w.top}>
-        <Hero label="Copying them on paper, last 14 days" value={<span className={pnlClass(now?.pnl_usd)}>{usd(now?.pnl_usd, true)}</span>}>
-          {!stale && !error && <Freshness {...{ updatedAt, error, stale, reload }} />}
-        </Hero>
+        <div className={w.heroes}>
+          <Hero label="Our paper copies made, last 14 days" value={now && !now.positions ? <span className="muted">No copies</span> : <span className={pnlClass(now?.pnl_usd)}>{usd(now?.pnl_usd, true)}</span>}>
+            {!stale && !error && <Freshness {...{ updatedAt, error, stale, reload }} />}
+          </Hero>
+          {!!h?.days && <Hero label="They made, last 14 days" value={<span className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span>}>
+            <div className="sub">Their own money, before fees. Not our profit. <Link href={`/history?wallet=${address}`} className="link">See each day</Link></div>
+          </Hero>}
+        </div>
         <Seg value={delay} onChange={setDelay} options={DELAYS.map((d) => ({ v: d, label: `+${d}s`, title: help("delay") }))} />
       </div>
-      <section className={p.section} aria-label="Our result">
+      {(!data || rows.length > 0 || !!now?.positions) && <section className={p.section} aria-label="Our result">
         <div className={w.split}>
           <Facts rows={[
             ["Without best trade", <span key="x" className={pnlClass(now?.pnl_ex_best_usd)}>{usd(now?.pnl_ex_best_usd, true)}</span>],
@@ -79,7 +84,7 @@ export default function WalletDetail() {
             {data ? <LineChart rows={rows} series={[{ key: "us", label: `+${delay}s`, color: "var(--series-1)" }]} height={240} /> : <div className="empty">{error ? "Not loaded" : "Loading..."}</div>}
           </div>
         </div>
-      </section>
+      </section>}
 
       {data && (
         <section className={p.section}>
@@ -94,11 +99,11 @@ export default function WalletDetail() {
               ["Their profit, before fees", h?.days ? <span key="p" className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span> : noHistory(h)],
               ["Won and lost, per coin per day", h?.days ? `${h.wins} won, ${h.losses} lost` : "-"],
               ["Days with results", h?.days || "-"],
-              ["History data", h?.partial ? `Partial${h.gaps ? `, ${h.gaps} gap${h.gaps === 1 ? "" : "s"}` : ""}` : h?.days ? "No known gaps" : "-"],
+              ["Sales we could not count", h?.days || h?.gaps ? num(h.gaps) : "-"],
             ]} />
             <Facts rows={[
               ["Score from our paper copies", h?.copy === undefined ? "Not enough copies" : num(h.copy)],
-              ["Our paper profit, after fees", now?.positions ? <span key="c" className={pnlClass(now.pnl_usd)}>{usd(now.pnl_usd, true)}</span> : "No copies yet"],
+              ["Our paper profit, after fees", now?.positions ? <span key="c" className={pnlClass(now.pnl_usd)}>{usd(now.pnl_usd, true)}</span> : "No copies"],
               ["Paper copies", now?.positions ?? 0],
             ]} />
           </div>
@@ -230,7 +235,9 @@ function WalletCalendar({ address, name, delay }: { address: string; name: strin
           Only closed copies count. Pick a day for its trades.
         </div>
         {(stale || error) && <Freshness {...{ updatedAt, error, stale, reload }} />}
-        {!data ? !error && <div className="empty">Loading...</div> : (
+        {!data ? !error && <div className="empty">Loading...</div> : !data.days?.length ? (
+          <div className="empty">No paper copy has closed yet. <Link href={`/history?wallet=${address}`} className="link">See what {name} made each day</Link></div>
+        ) : (
           <>
             <div className="grid stats" style={{ margin: "12px 0" }}>
               <Stat label={`${month.name}, them`} value={usd(them, true)} tone={them} hint={n ? `on ${n} day${n > 1 ? "s" : ""} with closes` : "no closes yet"} />

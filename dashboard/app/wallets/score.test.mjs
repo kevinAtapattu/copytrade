@@ -1,14 +1,13 @@
 // Run: node --test app/wallets/score.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { missing, noHistory, record, scoreParts } from "./score.ts";
+import { missing, noHistory, scoreParts, tally } from "./score.ts";
 
 const full = { positions: 12, score: 4, copy_score: 2, history_score: 6, history_pnl_sol: 1.5, history_days: 9, history_wins: 14, history_losses: 6, history_gaps: 0, history_partial: false };
 
 test("history and copies together make a settled score", () => {
   const h = scoreParts(full);
   assert.deepEqual([h.total, h.history, h.copy, h.provisional], [4, 6, 2, false]);
-  assert.equal(record(h), "14W 6L, 9 days");
   assert.deepEqual(missing(h), []);
 });
 
@@ -33,10 +32,15 @@ test("a break-even record with real copies still scores zero", () => {
   assert.equal(scoreParts({ positions: 4, score: 0, copy_score: 0 }).total, 0);
 });
 
-test("a partial scan or a gap keeps the score provisional", () => {
-  for (const s of [{ ...full, history_partial: true }, { ...full, history_gaps: 2 }]) {
-    const h = scoreParts(s);
-    assert.ok(h.partial && h.provisional);
-    assert.equal(record(h), "14W 6L, 9 days, partial");
-  }
+test("a partial scan or a gap keeps the score provisional, only the scan is called partial", () => {
+  const scan = scoreParts({ ...full, history_partial: true }), gap = scoreParts({ ...full, history_gaps: 2 });
+  assert.ok(scan.provisional && gap.provisional);
+  assert.deepEqual([scan.partial, gap.partial], [true, false]);
+  assert.deepEqual(missing(gap), ["some of their sales could not be counted"]);
+});
+
+test("their own profit and our paper proof are counted apart", () => {
+  const s = { ...full, closed: 12, pnl_usd: 5 };
+  assert.deepEqual(tally([s, { ...s, closed: 9 }, { ...s, pnl_usd: -5 }, { ...s, positions: 0, closed: 0, pnl_usd: 0, history_pnl_sol: -2 }, undefined]),
+    { known: 4, winning: 3, copied: 3, proven: 1 });
 });
