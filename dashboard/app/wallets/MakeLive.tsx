@@ -2,12 +2,13 @@
 import { Confirm, Facts, useStale } from "@/app/executor/parts";
 import { Score, evidence, useApi } from "@/lib/api";
 import { ago, num, pct, spct, usd } from "@/lib/format";
+import { scoreParts } from "./score";
 import s from "./wallets.module.css";
 
 // Checks are the auto-promotion rules (internal/rotation) we can see from stored scores,
 // at their default settings and +2s.
 export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
-  const e14 = evidence(s14), e30 = evidence(s30);
+  const e14 = evidence(s14), e30 = evidence(s30), copy = scoreParts(s14)?.copy;
   // undefined: not recorded, so neither passed nor failed.
   const checks: [ok: boolean | undefined, text: string][] = [
     [s30 && s30.active_days >= 14, s30 ? `${num(s30.active_days, 1)} days of history, needs 14` : "Days of history"],
@@ -18,7 +19,7 @@ export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
     [s14 && !s14.lucky_trade && s14.pnl_ex_best_usd > 0, s14 ? `${usd(s14.pnl_ex_best_usd, true)} without its best trade${s14.lucky_trade ? ", relies on one lucky trade" : ""}` : "Profit without its best trade"],
     [e14 && e14.exBestDay > 0, e14 ? `${usd(e14.exBestDay, true)} without its best day` : "Profit without its best day"],
     [e30 && e30.lowerRoi > 0, e30 ? `${spct(e30.lowerRoi / 100, 1)} per trade on a cautious estimate, needs above 0` : "Cautious profit estimate per trade"],
-    [s14 && s14.score > 0, s14 ? `Score ${num(s14.score)}, needs to be above 0` : "Score"],
+    [copy === undefined ? undefined : copy > 0, copy === undefined ? "Score from our copies" : `Score from our copies ${num(copy)}, needs to be above 0`],
     [s14 && s14.max_drawdown < 0.25, s14 ? `${pct(s14.max_drawdown, 0)} worst drop, needs under 25%` : "Worst drop"],
     [e14 && s14 && e14.stale <= 0.1 * s14.positions, e14 ? `${e14.stale} of ${s14?.positions} copies have an old price, needs 10% or less` : "Copies with an old price"],
   ];
@@ -36,7 +37,7 @@ export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
           </li>
         ))}
       </ul>
-      <p>Automatic promotion also wants a passed forward test, which is not shown here.</p>
+      <p>Good past trades are not enough on their own. Automatic promotion needs this paper-copy evidence and a passed forward test, which is not shown here.</p>
     </>
   );
 }

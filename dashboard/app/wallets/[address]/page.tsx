@@ -6,11 +6,12 @@ import LineChart, { mergeSeries } from "@/components/LineChart";
 import { Confirm, Facts, Freshness, Notice, useStale } from "@/app/executor/parts";
 import p from "@/app/executor/parts.module.css";
 import { Calendar, DayDetail, MonthGrid, fmtDay, keptHint, monthTotals, useMonth } from "@/components/PnlCalendar";
-import { Hero, Seg, Stat, Table } from "@/components/ui";
+import { Hero, Seg, Stat, Table, Term } from "@/components/ui";
 import { CompareRow, CompareSummary, Point, Rotation, Score, SimPosition, SimTrade, Trade, Wallet, evidence, useApi } from "@/lib/api";
-import { ago, dur, num, pct, pnlClass, price, short, spct, time, usd } from "@/lib/format";
+import { ago, dur, num, pct, pnlClass, price, short, spct, ssol, time, usd } from "@/lib/format";
 import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
 import { Checks, MakeLive } from "../MakeLive";
+import { missing, noHistory, scoreParts } from "../score";
 import { useWalletActions } from "../useWalletActions";
 import w from "../wallets.module.css";
 
@@ -34,7 +35,7 @@ export default function WalletDetail() {
   const name = data?.wallet.label || short(address);
   const status = data?.wallet.status;
   const working = busy.includes(address);
-  const now = s(delay, 14), ev = evidence(now);
+  const now = s(delay, 14), ev = evidence(now), h = scoreParts(now);
   const cs = data?.compare_summary, k = String(delay), copied = cs?.copied?.[k] ?? 0;
 
   return (
@@ -79,6 +80,30 @@ export default function WalletDetail() {
           </div>
         </div>
       </section>
+
+      {data && (
+        <section className={p.section}>
+          <h3><Term help={help("score")}>Current score</Term>: {h?.total === undefined ? "not enough data" : <span className={pnlClass(h.total)}>{num(h.total)}</span>}</h3>
+          <div className="sub">
+            {h?.provisional && <><b>Provisional:</b> {missing(h).join(", ")}. </>}
+            Uses their own past trades and our paper copies at +{delay}s, 14-day window.
+          </div>
+          <div className={w.pair}>
+            <Facts rows={[
+              ["Score from their past trades", h?.history === undefined ? "Not enough history" : num(h.history)],
+              ["Their profit, before fees", h?.days ? <span key="p" className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span> : noHistory(h)],
+              ["Won and lost, per coin per day", h?.days ? `${h.wins} won, ${h.losses} lost` : "-"],
+              ["Days with results", h?.days || "-"],
+              ["History data", h?.partial ? `Partial${h.gaps ? `, ${h.gaps} gap${h.gaps === 1 ? "" : "s"}` : ""}` : h?.days ? "No known gaps" : "-"],
+            ]} />
+            <Facts rows={[
+              ["Score from our paper copies", h?.copy === undefined ? "Not enough copies" : num(h.copy)],
+              ["Our paper profit, after fees", now?.positions ? <span key="c" className={pnlClass(now.pnl_usd)}>{usd(now.pnl_usd, true)}</span> : "No copies yet"],
+              ["Paper copies", now?.positions ?? 0],
+            ]} />
+          </div>
+        </section>
+      )}
 
       {data && status !== "dropped" && (
         <section className={`${p.section} ${w.ready}`}>
