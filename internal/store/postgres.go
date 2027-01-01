@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,45 +44,51 @@ func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
 
 func (p *Postgres) Close() { p.pool.Close() }
 
-// Migrate applies embedded SQL files in name order, once each.
+// Migrate applies the embedded SQL files not yet recorded, in name order, all or nothing.
+// Every service calls it on start, so an advisory lock makes them take turns.
 func (p *Postgres) Migrate(ctx context.Context) ([]string, error) {
-	if _, err := p.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
-		return nil, err
-	}
-	names, err := fs.Glob(migrations.FS, "*.sql")
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('copytrade.schema_migrations'))`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT name FROM schema_migrations`)
+	if err != nil {
+		return nil, err
+	}
+	done, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	names, err := fs.Glob(migrations.FS, "*.sql") // sorted by name
+	if err != nil {
+		return nil, err
+	}
 	var applied []string
 	for _, n := range names {
-		var exists bool
-		if err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)`, n).Scan(&exists); err != nil {
-			return applied, err
-		}
-		if exists {
+		if slices.Contains(done, n) {
 			continue
 		}
 		sqlBytes, err := migrations.FS.ReadFile(n)
 		if err != nil {
-			return applied, err
-		}
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return applied, err
+			return nil, err
 		}
 		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
-			return applied, fmt.Errorf("%s: %w", n, err)
+			return nil, fmt.Errorf("%s: %w", n, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, n); err != nil {
-			_ = tx.Rollback(ctx)
-			return applied, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return applied, err
+			return nil, err
 		}
 		applied = append(applied, n)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return applied, nil
 }
@@ -343,6 +349,29 @@ func (p *Postgres) GetToken(ctx context.Context, mint string) (model.Token, bool
 	return t, err == nil, err
 }
 
+func (p *Postgres) GetTokens(ctx context.Context, mints []string) (map[string]model.Token, error) {
+	out := make(map[string]model.Token, len(mints))
+	if len(mints) == 0 {
+		return out, nil
+	}
+	rows, err := p.pool.Query(ctx, `SELECT `+tokenCols+` FROM tokens WHERE mint = ANY($1)`, mints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		t, err := scanToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[t.Mint] = t
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (p *Postgres) ListTokens(ctx context.Context, minMult float64, undiscovered bool) ([]model.Token, error) {
 	q := `SELECT ` + tokenCols + ` FROM tokens WHERE ($1 <= 0 OR (first_price > 0 AND max_price/first_price >= $1))
 		AND (NOT $2 OR NOT discovered) ORDER BY first_seen`
@@ -491,7 +520,8 @@ func (p *Postgres) SimTradesForTarget(ctx context.Context, sig string) ([]model.
 // ---- scores
 
 const scoreCols = `wallet, delay_s, window_days, computed_at, positions, closed, pnl_usd, pnl_ex_best_usd, best_trade_usd,
-	win_rate, max_drawdown, avg_hold_s, trades_per_day, active_days, lucky_trade, score`
+	win_rate, max_drawdown, avg_hold_s, trades_per_day, active_days, lucky_trade, score,
+ distinct_days, pnl_ex_best_day_usd, lower_roi, stale_marks`
 
 func (p *Postgres) InsertScores(ctx context.Context, ss []model.Score) error {
 	if len(ss) == 0 {
@@ -499,10 +529,11 @@ func (p *Postgres) InsertScores(ctx context.Context, ss []model.Score) error {
 	}
 	b := &pgx.Batch{}
 	for _, s := range ss {
-		b.Queue(`INSERT INTO scores (`+scoreCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		b.Queue(`INSERT INTO scores (`+scoreCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 			ON CONFLICT DO NOTHING`,
 			s.Wallet, s.DelayS, s.WindowDays, s.ComputedAt, s.Positions, s.ClosedCount, s.PnlUSD, s.PnlExBestUSD,
-			s.BestTradeUSD, s.WinRate, s.MaxDrawdown, s.AvgHoldS, s.TradesPerDay, s.ActiveDays, s.LuckyTrade, s.Score)
+			s.BestTradeUSD, s.WinRate, s.MaxDrawdown, s.AvgHoldS, s.TradesPerDay, s.ActiveDays, s.LuckyTrade, s.Score,
+			s.DistinctDays, s.PnlExBestDayUSD, s.LowerROI, s.StaleMarks)
 	}
 	return p.pool.SendBatch(ctx, b).Close()
 }
@@ -514,7 +545,7 @@ func scanScores(rows pgx.Rows) ([]model.Score, error) {
 		var s model.Score
 		if err := rows.Scan(&s.Wallet, &s.DelayS, &s.WindowDays, &s.ComputedAt, &s.Positions, &s.ClosedCount, &s.PnlUSD,
 			&s.PnlExBestUSD, &s.BestTradeUSD, &s.WinRate, &s.MaxDrawdown, &s.AvgHoldS, &s.TradesPerDay, &s.ActiveDays,
-			&s.LuckyTrade, &s.Score); err != nil {
+			&s.LuckyTrade, &s.Score, &s.DistinctDays, &s.PnlExBestDayUSD, &s.LowerROI, &s.StaleMarks); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

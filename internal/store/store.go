@@ -53,6 +53,8 @@ type Store interface {
 	// Tokens
 	UpsertTokenFromTrade(ctx context.Context, t model.Trade) error
 	GetToken(ctx context.Context, mint string) (model.Token, bool, error)
+	// GetTokens looks up many mints at once, keyed by mint. Unknown mints are left out.
+	GetTokens(ctx context.Context, mints []string) (map[string]model.Token, error)
 	ListTokens(ctx context.Context, minMaxMult float64, undiscoveredOnly bool) ([]model.Token, error)
 	MarkTokenDiscovered(ctx context.Context, mint string) error
 	// SeedMigratedToken records a token that completed its curve so discovery scans it.

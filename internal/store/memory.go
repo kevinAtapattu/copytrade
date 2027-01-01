@@ -253,6 +253,18 @@ func (m *Memory) GetToken(_ context.Context, mint string) (model.Token, bool, er
 	return t, ok, nil
 }
 
+func (m *Memory) GetTokens(_ context.Context, mints []string) (map[string]model.Token, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]model.Token, len(mints))
+	for _, mint := range mints {
+		if t, ok := m.tokens[mint]; ok {
+			out[mint] = t
+		}
+	}
+	return out, nil
+}
+
 func (m *Memory) ListTokens(_ context.Context, minMult float64, undiscovered bool) ([]model.Token, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

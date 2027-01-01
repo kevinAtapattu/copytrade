@@ -166,6 +166,12 @@ type Score struct {
 	ActiveDays   float64   `json:"active_days"` // span between first and last observed position
 	LuckyTrade   bool      `json:"lucky_trade"`
 	Score        float64   `json:"score"`
+
+	// Evidence for promotion (docs/qualification.md). Historical rows before migration 004 leave these zero.
+	DistinctDays    int     `json:"distinct_days,omitempty"`       // UTC days with a closed copy, by open day
+	PnlExBestDayUSD float64 `json:"pnl_ex_best_day_usd,omitempty"` // PnL without the best open day
+	LowerROI        float64 `json:"lower_roi,omitempty"`           // cautious ROI %, see score.ROI
+	StaleMarks      int     `json:"stale_marks,omitempty"`         // open copies with no fresh price
 }
 
 // Rotation records a wallet status change.
