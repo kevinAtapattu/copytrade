@@ -23,7 +23,15 @@ export const GLOSSARY = {
   },
   score: {
     term: "Score",
-    def: "How copyable a wallet is: our paper profit, lowered when it relies on one lucky trade or has deep losing streaks. Higher is better.",
+    def: "How good a wallet looks now, from its own past trades and our paper copies of it. Higher is better. A high score alone does not qualify a wallet to go live.",
+  },
+  provisional: {
+    term: "Provisional score",
+    def: "A score still missing something: enough past trades, a complete history, or at least 3 paper copies. Expect it to move.",
+  },
+  history: {
+    term: "Their past trades",
+    def: "What the wallet made on its own closed trades, in SOL before fees. Each coin counts as one win or loss per day. Not what copying it would have made. Partial means some trades are missing.",
   },
   simPnl: {
     term: "Paper PnL",

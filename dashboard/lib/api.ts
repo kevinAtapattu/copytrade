@@ -7,6 +7,11 @@ export type Score = {
   avg_hold_s: number; trades_per_day: number; active_days: number; lucky_trade: boolean; score: number;
   // Promotion evidence, read it through evidence(): zeros are left out, and so is everything on older scores.
   distinct_days?: number; pnl_ex_best_day_usd?: number; lower_roi?: number; stale_marks?: number;
+  // score combines the next two. History is the wallet's own trades in SOL before fees, missing or 0
+  // on older scores. Read both through scoreParts().
+  copy_score?: number; history_score?: number;
+  history_pnl_sol?: number; history_days?: number; history_wins?: number; history_losses?: number;
+  history_gaps?: number; history_partial?: boolean;
 };
 export type Wallet = {
   address: string; label: string; status: "live" | "bench" | "paused" | "dropped"; source: string; reason: string;

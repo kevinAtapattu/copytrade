@@ -11,6 +11,7 @@ export const spct = (n: number | undefined | null, digits = 0) =>
 export const num = (n: number | undefined | null, digits = 2) =>
   n == null || Number.isNaN(n) ? "-" : n.toLocaleString("en-US", { maximumFractionDigits: digits });
 export const sol = (n: number | undefined | null) => (n == null ? "-" : `${n.toFixed(4)} SOL`);
+export const ssol = (n: number | undefined | null) => (n == null ? "-" : `${n > 0 ? "+" : ""}${num(n)} SOL`);
 export const short = (a: string | undefined) => (!a ? "-" : a.length <= 10 ? a : `${a.slice(0, 4)}..${a.slice(-4)}`);
 export const price = (n: number | undefined | null) => (n == null || n === 0 ? "-" : n.toExponential(3));
 export const ago = (iso: string | undefined | null) => {

@@ -26,7 +26,7 @@ const steps: { title: string; body: React.ReactNode; href: string; cta: string }
 ];
 
 const order: (keyof typeof GLOSSARY)[] = [
-  "paper", "live", "delay", "watching", "liveWallet", "score", "simPnl", "exBest", "themVsUs", "winRate",
+  "paper", "live", "delay", "watching", "liveWallet", "score", "provisional", "history", "simPnl", "exBest", "themVsUs", "winRate",
   "drawdown", "hold", "open", "closed", "slippage", "nonsol", "graduated", "discovery", "killSwitch", "lowData",
 ];
 
@@ -60,7 +60,7 @@ export default function GuidePage() {
 
       <h3 className="guide-h">Reading the numbers</h3>
       <ul className="plain">
-        <li><span className="pos">Green</span> is profit and <span className="neg">red</span> is loss, always in US dollars on a $25 copy.</li>
+        <li><span className="pos">Green</span> is profit and <span className="neg">red</span> is loss. Our results are in US dollars on a $25 copy, a wallet&apos;s own past trades are in SOL.</li>
         <li><b>Closed</b> results are final. <b>Open</b> results are estimates at the latest price and can swing a lot.</li>
         <li>A wallet needs weeks of results before its ranking means much. One good day is mostly luck.</li>
         <li>Hover any <span className="term">underlined</span> word or column name for a plain explanation.</li>
