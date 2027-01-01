@@ -261,7 +261,7 @@ func TestBulkCaps(t *testing.T) {
 	}
 	r = bulkSetup(t, 1000, 1, sigs...)
 	r.Budget.Base = broken{}
-	if cov = r.run(t); cov.CoveredFrom != nil || cov.StopReason != "rpc error: request failed: no route" {
+	if cov = r.run(t); cov.CoveredFrom != nil || cov.StopReason != "rpc error: getTransactionsForAddress: no route" {
 		t.Fatalf("no connection: %+v", cov)
 	}
 }

@@ -191,7 +191,7 @@ func TestScanErrors(t *testing.T) {
 	// Transport errors carry the URL, and with it the API key.
 	_, b, s, _ := setup(t, 100)
 	b.Base = broken{}
-	if cov := scan(t, s, nil); cov.CoveredFrom != nil || cov.Complete || cov.StopReason != "rpc error: request failed: no route" {
+	if cov := scan(t, s, nil); cov.CoveredFrom != nil || cov.Complete || cov.StopReason != "rpc error: getSignaturesForAddress: no route" {
 		t.Fatalf("no connection: %+v", cov)
 	}
 }

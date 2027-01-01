@@ -6,10 +6,8 @@ package wallethistory
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -139,7 +137,7 @@ func stopReason(ctx context.Context, err error) string {
 	case ctx.Err() != nil:
 		return "interrupted"
 	}
-	return "rpc error: " + Redact(err)
+	return "rpc error: " + err.Error()
 }
 
 func finish(cov Coverage) Coverage {
@@ -215,13 +213,4 @@ func (p *poolReader) GetMultipleAccounts(ctx context.Context, addrs []string) ([
 		p.cache[key] = datas[0]
 	}
 	return datas, nil
-}
-
-// Redact formats an RPC error without the request URL, which holds the API key.
-func Redact(err error) string {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return fmt.Sprintf("request failed: %v", ue.Err)
-	}
-	return err.Error()
 }
