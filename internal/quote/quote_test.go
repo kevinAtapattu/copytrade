@@ -3,6 +3,7 @@ package quote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -47,16 +48,32 @@ func TestRates(t *testing.T) {
 	if qs, _ := st.ListQuoteTokens(ctx); len(qs) != 1 || qs[0].Symbol != "NVDAx" {
 		t.Fatalf("stored %+v", qs)
 	}
-	// Jupiter down: the last rate holds for a day, and we ask again only after a pause.
-	m.err, now = errors.New("down"), now.Add(time.Hour)
+	// Jupiter down: the last rate holds for half an hour, and we ask again only after a pause.
+	m.err, now = errors.New("down"), now.Add(6*time.Minute)
 	for range 2 {
 		if v, ok := r.Rate(ctx, "Q"); !ok || v == 0 || m.calls != 3 {
 			t.Fatal(v, ok, m.calls)
 		}
 	}
-	now = now.Add(25 * time.Hour)
+	now = now.Add(30 * time.Minute)
 	if _, ok := r.Rate(ctx, "Q"); ok {
-		t.Fatal("a day-old rate was used")
+		t.Fatal("an old rate was used")
+	}
+	// A token that lost its last route is worth nothing at once.
+	m.err = nil
+	if _, ok := r.Rate(ctx, "Q"); ok {
+		t.Fatal("asked again too soon")
+	}
+	now = now.Add(3 * time.Minute)
+	if _, ok := r.Rate(ctx, "Q"); !ok {
+		t.Fatal("no rate once Jupiter is back")
+	}
+	m.err, now = fmt.Errorf("quote: %w", jupiter.ErrNoRoute), now.Add(6*time.Minute)
+	if _, ok := r.Rate(ctx, "Q"); ok {
+		t.Fatal("a token without a route was priced")
+	}
+	if qs, _ := st.ListQuoteTokens(ctx); qs[0].Rate != 0 {
+		t.Fatalf("stored %+v", qs)
 	}
 	m.err, m.cost = nil, 0.05
 	if _, ok := r.Rate(ctx, "dear"); ok {

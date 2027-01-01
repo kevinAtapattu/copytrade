@@ -45,7 +45,6 @@ type Config struct {
 	PumpFeePct     float64
 	BotFeeEnabled  bool
 	BotFeePct      float64
-	PriorityFeeSol float64
 	BaseFeeSol     float64
 	SolUSDFallback float64
 	SolUSDFixed    float64 // >0 disables price fetching (replay, tests)
@@ -148,7 +147,6 @@ func Load() Config {
 		PumpFeePct:     flt("PUMP_FEE_PCT", 1.25),
 		BotFeeEnabled:  boolean("BOT_FEE_ENABLED", false),
 		BotFeePct:      flt("BOT_FEE_PCT", 1.0),
-		PriorityFeeSol: flt("PRIORITY_FEE_SOL", 0.0005),
 		BaseFeeSol:     flt("BASE_FEE_SOL", 0.000005),
 		SolUSDFallback: flt("SOL_USD_FALLBACK", 150),
 		SolUSDFixed:    flt("SOL_USD_FIXED", 0),

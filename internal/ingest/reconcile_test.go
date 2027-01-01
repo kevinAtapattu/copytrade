@@ -54,7 +54,7 @@ func TestExitCheck(t *testing.T) {
 	}
 	// Recent copies are skipped (the buy may not show on chain yet).
 	st.UpsertSimPosition(ctx, model.SimPosition{ID: "new", Wallet: walletA, Mint: "So11111111111111111111111111111111111111112", DelayS: 2, OpenedAt: now.Add(-30 * time.Second), Status: model.PosOpen})
-	st.UpsertTokenFromTrade(ctx, model.Trade{Mint: mintX, VSol: 80, VTokens: 300e6, Pool: model.PoolPumpSwap, ReceivedAt: t0})
+	st.UpsertTokenFromTrade(ctx, model.Trade{Mint: mintX, VSol: 80, VTokens: 300e6, Pool: model.PoolPumpSwap, QuoteMint: "NVDAx", ReceivedAt: t0})
 	heldATA, _ := ata(walletB, mintX, tokenPrograms[1])
 	f := &fakeBalances{held: map[string]uint64{heldATA: 5_000_000}}
 	r := &Reconciler{In: in, Store: st, Balances: f, MinAge: 2 * time.Minute, Now: func() time.Time { return now }}
@@ -65,7 +65,7 @@ func TestExitCheck(t *testing.T) {
 		t.Fatalf("published %+v", *pub)
 	}
 	ex := (*pub)[0]
-	if ex.Trader != walletA || ex.Side != model.SideSell || ex.NewTokenBalance != 0 || !ex.IsTarget || ex.Pool != model.PoolPumpSwap || ex.VTokens != 300e6 {
+	if ex.Trader != walletA || ex.Side != model.SideSell || ex.NewTokenBalance != 0 || !ex.IsTarget || ex.Pool != model.PoolPumpSwap || ex.VTokens != 300e6 || ex.QuoteMint != "NVDAx" {
 		t.Fatalf("exit trade %+v", ex)
 	}
 	// Reported once, not every pass.

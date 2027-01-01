@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrNoRoute: nobody will swap the pair now.
+var ErrNoRoute = errors.New("no route")
 
 // Quote is what a swap of the asked amount would give.
 type Quote struct {
@@ -120,6 +124,9 @@ func (j *Jupiter) do(ctx context.Context, method, u string, body []byte) (data [
 	data, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, true, err
+	}
+	if resp.StatusCode == http.StatusBadRequest && (bytes.Contains(data, []byte("NO_ROUTES_FOUND")) || bytes.Contains(data, []byte("TOKEN_NOT_TRADABLE"))) {
+		return nil, false, fmt.Errorf("%w: %.200s", ErrNoRoute, data)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, fmt.Errorf("%s: %.200s", resp.Status, data)

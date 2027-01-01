@@ -134,7 +134,7 @@ function OnePerson() {
     <section className={w.best} aria-label="Profit per trader">
       <Err {...api} />
       {!api.data ? !api.error && <div className="empty">Loading...</div> : !all.length ? <p>No estimates yet. They appear after the next scoring run.</p> : <>
-        <h3>{good ? `${good} ${good === 1 ? "trader looks" : "traders look"} worth copying` : "Nobody is worth copying right now"}</h3>
+        <h3>{good ? `${good} ${good === 1 ? "trader looks" : "traders look"} worth testing on paper` : "Nobody is worth copying right now"}</h3>
         <p className="sub">Most profit from copying one trader for 30 days, {usd(all[0].c.size_usd, false, 0)} a coin</p>
         <ol>{top.map(({ r, c }) => (
           <li key={r.address}>

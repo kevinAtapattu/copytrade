@@ -9,7 +9,6 @@ import (
 
 	"copytrade/internal/bus"
 	"copytrade/internal/config"
-	"copytrade/internal/curve"
 	"copytrade/internal/exec"
 	"copytrade/internal/history"
 	"copytrade/internal/ingest"
@@ -67,8 +66,7 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 	}
 	eng := sim.New(sim.Params{SizeUSD: c.CopySizeUSD, Delays: model.Delays, Fees: sim.FeesFrom(c),
 		Sampled: snap != nil, MinTargetSol: c.MinTargetBuySol, StopLossPct: c.StopLossPct}, st, px)
-	ex := exec.New(exec.Paper{Fees: curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct,
-		NetworkSol: c.BaseFeeSol + c.ExecPriorityFee + c.JitoTipSol}}, st, b, px,
+	ex := exec.New(exec.Paper{Fees: sim.FeesFrom(c)}, st, b, px,
 		exec.Risk{SizeUSD: c.ExecSizeUSD, MaxOpenPositions: c.MaxOpenPositions, StopLossPct: c.StopLossPct, DailyLossUSD: c.DailyLossLimitUSD})
 	ex.Sync = true
 

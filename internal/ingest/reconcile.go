@@ -152,6 +152,7 @@ func (r *Reconciler) exit(ctx context.Context, p Pair, now time.Time) {
 		Signature: fmt.Sprintf("%s%s:%s:%d", SignaturePrefix, p.Wallet, p.Mint, now.Unix()),
 		Mint:      p.Mint, Trader: p.Wallet, Side: model.SideSell, NewTokenBalance: 0,
 		VSol: tok.VSol, VTokens: tok.VTokens, Pool: tok.Pool, BondingCurveKey: tok.CurveKey, ReceivedAt: now.UTC(),
+		QuoteMint: tok.QuoteMint,
 	}
 	if t.Pool == "" {
 		t.Pool = "pump"

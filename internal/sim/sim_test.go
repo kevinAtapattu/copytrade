@@ -390,7 +390,7 @@ func TestExecutorRules(t *testing.T) {
 
 func TestFeesMatchPaperExecutor(t *testing.T) {
 	c := config.Config{PumpFeePct: 1.25, PumpSwapFeePct: 1.1, PumpPortalLocalFeePct: 0.5, BaseFeeSol: 0.000005,
-		ExecPriorityFee: 0.002, JitoTipSol: 0.001, PriorityFeeSol: 9}
+		ExecPriorityFee: 0.002, JitoTipSol: 0.001}
 	if f := FeesFrom(c); f != (curve.Fees{PumpPct: 1.25, AMMPct: 1.1, BotPct: 0.5, NetworkSol: 0.000005 + 0.002 + 0.001}) {
 		t.Fatalf("%+v", f)
 	}

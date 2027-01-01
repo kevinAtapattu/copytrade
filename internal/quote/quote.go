@@ -4,6 +4,7 @@ package quote
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"sync"
@@ -17,12 +18,13 @@ import (
 const (
 	probe = 400_000_000 // lamports a rate is measured with, about what we trade
 	// maxHop is the most one swap between SOL and the token may cost, as a fraction.
-	// Nearly all cost under 0.01 (279 tokens measured on 2027-01-01).
-	maxHop   = 0.03
-	fresh    = 5 * time.Minute  // used as is
-	usable   = 30 * time.Minute // used while a newer one is fetched
-	retry    = 10 * time.Minute // after a failed fetch
-	keepLast = 24 * time.Hour   // when Jupiter fails, an older rate still beats none
+	// Most cost under 0.005, which is what copies are charged (QUOTE_HOP_PCT). Dearer ones
+	// are mostly small pump coins, whose price also moves too fast for a cached rate.
+	maxHop   = 0.015
+	fresh    = 2 * time.Minute  // used as is
+	usable   = 5 * time.Minute  // used while a newer one is fetched
+	retry    = 2 * time.Minute  // after a failed fetch
+	keepLast = 30 * time.Minute // when Jupiter can't be reached, an older rate still beats none
 )
 
 // Source gives the SOL worth of 1e9 raw units of a token. false: we can't price it.
@@ -119,11 +121,15 @@ func (r *Rates) fetch(ctx context.Context, e *entry) {
 	if err != nil {
 		e.failed = r.Now()
 		slog.Warn("no SOL rate for quote token", "mint", mint, "err", err)
+		if errors.Is(err, jupiter.ErrNoRoute) { // it can't be sold: its last price means nothing
+			r.drop(ctx, e)
+		}
 		return
 	}
 	hop := 1 - math.Sqrt(float64(back.OutAmount)/probe)
 	if hop > maxHop {
-		e.failed, e.q.Rate = r.Now(), 0
+		e.failed = r.Now()
+		r.drop(ctx, e)
 		slog.Info("quote token costs too much to swap into", "mint", mint, "hop_pct", hop*100)
 		return
 	}
@@ -133,8 +139,20 @@ func (r *Rates) fetch(ctx context.Context, e *entry) {
 			slog.Warn("quote token name", "mint", mint, "err", err)
 		}
 	}
+	r.save(ctx, e)
+}
+
+// drop forgets e's rate, also for other services and after a restart.
+func (r *Rates) drop(ctx context.Context, e *entry) {
+	if e.q.Rate > 0 {
+		e.q.Rate = 0
+		r.save(ctx, e)
+	}
+}
+
+func (r *Rates) save(ctx context.Context, e *entry) {
 	if err := r.Store.SaveQuoteToken(ctx, e.q); err != nil {
-		slog.Warn("save quote token", "mint", mint, "err", err)
+		slog.Warn("save quote token", "mint", e.q.Mint, "err", err)
 	}
 }
 

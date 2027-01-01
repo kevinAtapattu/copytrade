@@ -100,7 +100,7 @@ func main() {
 		}
 		if acc.QuoteMint != "" {
 			nonSOL++
-			fmt.Printf("  %s: non-SOL quote %s (would be skipped)\n", mint[:6], acc.QuoteMint)
+			fmt.Printf("  %s: priced in %s\n", mint[:6], acc.QuoteMint)
 			continue
 		}
 		k := acc.State.VSol * acc.State.VTokens
