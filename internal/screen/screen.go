@@ -1,4 +1,6 @@
-package main
+// Package screen reads candidate wallets' last 30 days from the chain and replays them as
+// if we had copied only them, dropping plainly useless ones early.
+package screen
 
 import (
 	"cmp"
@@ -389,4 +391,62 @@ func rank(rows []row) {
 		}
 		return cmp.Compare(b.early.PnlExBestUSD, a.early.PnlExBestUSD)
 	})
+}
+
+const workers = 6 // wallets scanned at once: big pages take seconds to arrive
+
+// Run screens cands and writes the ranking to out. It returns the credits spent.
+func Run(ctx context.Context, url string, cands []candidate, dir, out string, maxCredits, perWallet int, rps float64, params func(string) compare.CopyOnlyParams) (int, error) {
+	s := &screener{dir: dir, url: url, perWallet: perWallet, params: params,
+		base: &pacer{http.DefaultTransport, time.NewTicker(time.Duration(float64(time.Second) / rps))}, purse: newPurse(maxCredits)}
+	rows, errs := make([]row, len(cands)), make([]error, len(cands))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range next {
+				r, err := s.wallet(ctx, cands[i])
+				if err != nil {
+					errs[i] = fmt.Errorf("cache: %w", err)
+					continue
+				}
+				rows[i] = r
+				fmt.Printf("%d/%d %s %s, %.1f days, %d copies, %d credits\n", i+1, len(cands), r.Address, r.stage, r.Days, r.Copies, r.credits)
+			}
+		})
+	}
+	for i := range cands {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	spent := maxCredits - s.purse.left
+	if err := errors.Join(errs...); err != nil {
+		return spent, err
+	}
+	return spent, writeRows(out, rows)
+}
+
+// Wallet screens one address for at most credits. dropped says why it was not read to the
+// end, "" if it was or its credits ran out. An error means the chain could not be read.
+func Wallet(ctx context.Context, url, address string, credits int, base http.RoundTripper, p compare.CopyOnlyParams) (est model.CopyOnly, dropped string, spent int, err error) {
+	dir, err := os.MkdirTemp("", "screen")
+	if err != nil {
+		return est, "", 0, err
+	}
+	defer os.RemoveAll(dir)
+	s := &screener{dir: dir, url: url, perWallet: credits, base: base, purse: newPurse(credits),
+		params: func(string) compare.CopyOnlyParams { return p }}
+	r, err := s.wallet(ctx, candidate{Address: address})
+	spent = credits - s.purse.left
+	if err != nil {
+		return est, "", spent, err
+	}
+	if _, why, ok := strings.Cut(r.stage, "dropped: "); ok {
+		return r.CopyOnly, why, spent, nil
+	}
+	if r.stage != "full" && !strings.HasSuffix(r.stage, ": credits per wallet") {
+		return est, "", spent, errors.New(r.stage)
+	}
+	return r.CopyOnly, "", spent, nil
 }

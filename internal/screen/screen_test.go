@@ -1,4 +1,4 @@
-package main
+package screen
 
 import (
 	"context"
@@ -262,7 +262,7 @@ func TestReadCandidates(t *testing.T) {
 	one, two := filepath.Join(dir, "1.csv"), filepath.Join(dir, "2.csv")
 	_ = os.WriteFile(one, []byte("address,source,priority,note\n"+a+",x,3,hi\nnope,x,1,\n"+b+",x,2,\n"+c+",x,,\n"), 0o644)
 	_ = os.WriteFile(two, []byte("address,source,priority,note\n"+a+",y,1,\n"), 0o644)
-	got, err := readCandidates([]string{one, two})
+	got, err := ReadCandidates([]string{one, two})
 	if err != nil || len(got) != 3 || got[0].Address != a || got[0].Source != "x+y" || got[1].Address != b || got[2].Address != c {
 		t.Fatalf("%+v, %v", got, err)
 	}
