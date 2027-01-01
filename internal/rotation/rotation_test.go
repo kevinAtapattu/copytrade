@@ -17,8 +17,8 @@ var rules = Rules{DelayS: 2, LiveMax: 2, BenchMax: 3, MaxDrawdown: 0.25, Promote
 
 func good(w string, score float64) []model.Score {
 	return []model.Score{
-		{Wallet: w, DelayS: 2, WindowDays: 14, Positions: 20, ClosedCount: 20, DistinctDays: 10, PnlUSD: 80, PnlExBestUSD: 50, PnlExBestDayUSD: 40, Score: score, MaxDrawdown: 0.05, ActiveDays: 14},
-		{Wallet: w, DelayS: 2, WindowDays: 30, Positions: 30, PnlUSD: 90, PnlExBestUSD: 60, Score: score, LowerROI: score, MaxDrawdown: 0.05, ActiveDays: 20},
+		{Wallet: w, DelayS: 2, WindowDays: 14, Positions: 20, ClosedCount: 20, DistinctDays: 10, PnlUSD: 80, PnlExBestUSD: 50, PnlExBestDayUSD: 40, Score: score, CopyScore: score, MaxDrawdown: 0.05, ActiveDays: 14},
+		{Wallet: w, DelayS: 2, WindowDays: 30, Positions: 30, PnlUSD: 90, PnlExBestUSD: 60, Score: score, CopyScore: score, LowerROI: score, MaxDrawdown: 0.05, ActiveDays: 20},
 	}
 }
 
@@ -29,16 +29,16 @@ func wallet(a, status string) model.Wallet {
 
 func TestDemote(t *testing.T) {
 	cases := map[string]model.Score{
-		"pnl":   {Positions: 5, PnlUSD: -1, Score: 1},
-		"dd":    {Positions: 5, PnlUSD: 10, Score: 1, MaxDrawdown: 0.25},
-		"score": {Positions: 5, PnlUSD: 10, Score: -0.5},
+		"pnl":   {Positions: 5, PnlUSD: -1, CopyScore: 1},
+		"dd":    {Positions: 5, PnlUSD: 10, CopyScore: 1, MaxDrawdown: 0.25},
+		"score": {Positions: 5, PnlUSD: 10, CopyScore: -0.5},
 	}
 	for name, s := range cases {
 		if rules.DemoteReason(s) == "" {
 			t.Errorf("%s: expected demotion", name)
 		}
 	}
-	if r := rules.DemoteReason(model.Score{Positions: 5, PnlUSD: 10, Score: 2, MaxDrawdown: 0.1}); r != "" {
+	if r := rules.DemoteReason(model.Score{Positions: 5, PnlUSD: 10, CopyScore: 2, MaxDrawdown: 0.1}); r != "" {
 		t.Errorf("healthy wallet demoted: %s", r)
 	}
 	if r := rules.DemoteReason(model.Score{}); r != "" {
@@ -85,6 +85,42 @@ func TestPromoteBlocksWeakEvidence(t *testing.T) {
 		if b := rules.PromoteBlock(g[0], g[1]); !strings.Contains(b, want) {
 			t.Errorf("want %q, got %q", want, b)
 		}
+	}
+}
+
+// A trader losing their own money is ruled out, but only on a complete record, and a
+// good record never stands in for paper results.
+func TestHistoryOnlyBlocks(t *testing.T) {
+	g := good("A", 5)
+	g[1].HistoryScore, g[1].HistoryPnLSol = -3, -12
+	if b := rules.PromoteBlock(g[0], g[1]); b != "trader lost 12.00 SOL of their own in 30d" {
+		t.Fatalf("losing trader not blocked: %q", b)
+	}
+	g[1].HistoryPartial = true
+	if b := rules.PromoteBlock(g[0], g[1]); b != "" {
+		t.Fatalf("blocked on a partial record: %q", b)
+	}
+	g[0].CopyScore, g[0].Score, g[0].HistoryScore = -1, 2, 3
+	if rules.PromoteBlock(g[0], g[1]) == "" || rules.DemoteReason(g[0]) == "" {
+		t.Fatal("history hid a negative paper score")
+	}
+}
+
+func TestPruneRanksByHistory(t *testing.T) {
+	r := rules
+	r.BenchMax = 2
+	var ws []model.Wallet
+	for _, a := range []string{"LOSER", "UNKNOWN", "EARNER"} {
+		ws = append(ws, wallet(a, model.StatusBench))
+	}
+	ss := []model.Score{{Wallet: "LOSER", DelayS: 2, WindowDays: 14, Score: -2, HistoryScore: -2},
+		{Wallet: "EARNER", DelayS: 2, WindowDays: 14, Score: 1, HistoryScore: 1}}
+	if ch := r.Prune(ws, Index(ss), now); len(ch) != 1 || ch[0].Wallet != "LOSER" {
+		t.Fatalf("expected LOSER dropped: %+v", ch)
+	}
+	r.BenchMax = 1
+	if ch := r.Prune(ws, Index(ss), now); len(ch) != 2 || ch[0].Wallet == "EARNER" || ch[1].Wallet == "EARNER" {
+		t.Fatalf("expected only EARNER kept: %+v", ch)
 	}
 }
 
@@ -198,7 +234,7 @@ func TestManualHoldAndCooldown(t *testing.T) {
 	back := wallet("BACK", model.StatusBench)
 	back.Reason, back.StatusAt = "demoted: 14d score -0.79 negative at +2s", now.Add(-4*time.Hour)
 	ss := append(good("MAN", 2), good("BACK", 5)...)
-	ss[0].Score = -0.5
+	ss[0].CopyScore = -0.5
 	if ch := rules.Decide([]model.Wallet{man, back}, Index(ss), passed("BACK"), now); len(ch) != 0 {
 		t.Fatalf("manual pick held and demoted wallet cooling down, want no changes: %+v", ch)
 	}

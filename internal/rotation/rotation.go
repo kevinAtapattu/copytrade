@@ -10,6 +10,7 @@ import (
 
 	"copytrade/internal/config"
 	"copytrade/internal/model"
+	"copytrade/internal/score"
 	"copytrade/internal/store"
 )
 
@@ -66,8 +67,8 @@ func (r Rules) DemoteReason(s14 model.Score) string {
 		return ""
 	case s14.PnlUSD < 0:
 		return fmt.Sprintf("14d sim PnL %+.2f USD at +%ds", s14.PnlUSD, r.DelayS)
-	case s14.Score < 0:
-		return fmt.Sprintf("14d score %.2f negative at +%ds", s14.Score, r.DelayS)
+	case s14.CopyScore < 0:
+		return fmt.Sprintf("14d score %.2f negative at +%ds", s14.CopyScore, r.DelayS)
 	case s14.MaxDrawdown >= r.MaxDrawdown:
 		return fmt.Sprintf("drawdown %.0f%% >= %.0f%%", s14.MaxDrawdown*100, r.MaxDrawdown*100)
 	}
@@ -98,12 +99,14 @@ func (r Rules) block(s14, s30 model.Score, minDays float64, minDistinct int) str
 		return "PnL driven by one day"
 	case s30.LowerROI <= 0:
 		return fmt.Sprintf("30d profit could be chance (low estimate %.1f%% per trade)", s30.LowerROI)
-	case s14.Score <= 0:
+	case s14.CopyScore <= 0:
 		return "score not positive"
 	case s14.MaxDrawdown >= r.MaxDrawdown:
 		return "drawdown too deep"
 	case tooStale(s14):
 		return fmt.Sprintf("%d open copies have no fresh price", s14.StaleMarks)
+	case !s30.HistoryPartial && s30.HistoryScore <= historyBlock:
+		return fmt.Sprintf("trader lost %.2f SOL of their own in 30d", -s30.HistoryPnLSol)
 	}
 	return ""
 }
@@ -153,7 +156,7 @@ func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, holds map[string]Ho
 		live++
 		changes = append(changes, Change{c.w.Address, model.StatusBench, model.StatusLive,
 			fmt.Sprintf("promoted: 14d %+.2f USD (%+.2f ex-best), score %.2f, %d trades at +%ds",
-				c.s14.PnlUSD, c.s14.PnlExBestUSD, c.s14.Score, c.s14.Positions, r.DelayS)})
+				c.s14.PnlUSD, c.s14.PnlExBestUSD, c.s14.CopyScore, c.s14.Positions, r.DelayS)})
 	}
 	return changes
 }
@@ -189,9 +192,11 @@ func (r Rules) Prune(wallets []model.Wallet, ix ScoreIndex, now time.Time) []Cha
 			continue
 		}
 		s14, _ := ix.Get(w.Address, r.DelayS, 14)
-		// Pull thin records toward 0, where an untested wallet sits.
+		// Pull thin records toward 0, where an untested wallet sits. The trader's own
+		// record is already weighted by how much it proves.
 		n := float64(s14.ClosedCount)
-		bench = append(bench, kept{w, s14.Score * n / (n + shrinkTrades)})
+		lift := score.HistoryLift(s14)
+		bench = append(bench, kept{w, (s14.Score-lift)*n/(n+shrinkTrades) + lift})
 	}
 	if r.BenchMax > 0 && len(bench) > r.BenchMax {
 		sort.Slice(bench, func(i, j int) bool { return bench[i].score > bench[j].score })

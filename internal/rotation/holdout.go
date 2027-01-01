@@ -17,6 +17,7 @@ const (
 	screenMinDistinct  = 5   // same, to start a holdout
 	maxStaleShare      = 0.1 // of the window's copies
 	shrinkTrades       = 20  // closed trades at which a bench score counts half
+	historyBlock       = -2  // own-record score that rules a wallet out
 
 	holdoutDays        = 7
 	holdoutMaxDays     = 30 // the scorer only loads 30 days of copies
