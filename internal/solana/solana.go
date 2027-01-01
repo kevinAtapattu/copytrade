@@ -245,6 +245,10 @@ type rpcErr struct {
 // ErrRateLimited is an HTTP 429 from the RPC provider.
 var ErrRateLimited = errors.New("rpc rate limited (429)")
 
+// ErrTxNotFound means the node has no such transaction (yet): a just-confirmed
+// one can take a few seconds to be readable.
+var ErrTxNotFound = errors.New("transaction not found")
+
 // call retries reads a few times on 429 with backoff. sendTransaction is never
 // retried here: the executor confirms and retries sends itself.
 func (r *RPC) call(ctx context.Context, method string, params []any, out any) error {
@@ -374,9 +378,9 @@ type TxEvents struct {
 }
 
 func (r *RPC) GetTxEvents(ctx context.Context, sig string) (TxEvents, error) {
-	var tx struct {
+	var tx *struct {
 		BlockTime int64 `json:"blockTime"`
-		Meta      struct {
+		Meta      *struct {
 			Err               any      `json:"err"`
 			LogMessages       []string `json:"logMessages"`
 			InnerInstructions []struct {
@@ -396,6 +400,9 @@ func (r *RPC) GetTxEvents(ctx context.Context, sig string) (TxEvents, error) {
 		"maxSupportedTransactionVersion": 1}}, &tx)
 	if err != nil {
 		return TxEvents{}, err
+	}
+	if tx == nil || tx.Meta == nil {
+		return TxEvents{}, ErrTxNotFound
 	}
 	ev := TxEvents{Signature: sig, BlockTime: time.Unix(tx.BlockTime, 0).UTC(), Logs: tx.Meta.LogMessages, Failed: tx.Meta.Err != nil}
 	keys := tx.Transaction.Message.AccountKeys // invoked programs are always static keys
@@ -485,26 +492,32 @@ func (r *RPC) SimulateTransaction(ctx context.Context, raw []byte, sigVerify boo
 }
 
 type SigStatus struct {
+	Slot               uint64 // the slot the node answered from
 	Found              bool
 	Err                string
 	ConfirmationStatus string
 }
 
-func (r *RPC) SignatureStatus(ctx context.Context, sig string) (SigStatus, error) {
+// SignatureStatus looks sig up among recent txs, or with history in the node's
+// whole ledger (slower).
+func (r *RPC) SignatureStatus(ctx context.Context, sig string, history bool) (SigStatus, error) {
 	var res struct {
+		Context struct {
+			Slot uint64 `json:"slot"`
+		} `json:"context"`
 		Value []*struct {
 			Err                any    `json:"err"`
 			ConfirmationStatus string `json:"confirmationStatus"`
 		} `json:"value"`
 	}
-	if err := r.call(ctx, "getSignatureStatuses", []any{[]string{sig}, map[string]any{"searchTransactionHistory": false}}, &res); err != nil {
+	if err := r.call(ctx, "getSignatureStatuses", []any{[]string{sig}, map[string]any{"searchTransactionHistory": history}}, &res); err != nil {
 		return SigStatus{}, err
 	}
 	if len(res.Value) == 0 || res.Value[0] == nil {
-		return SigStatus{}, nil
+		return SigStatus{Slot: res.Context.Slot}, nil
 	}
 	v := res.Value[0]
-	st := SigStatus{Found: true, ConfirmationStatus: v.ConfirmationStatus}
+	st := SigStatus{Slot: res.Context.Slot, Found: true, ConfirmationStatus: v.ConfirmationStatus}
 	if v.Err != nil {
 		b, _ := json.Marshal(v.Err)
 		st.Err = string(b)
@@ -554,6 +567,26 @@ func (r *RPC) IsBlockhashValid(ctx context.Context, blockhash string) (bool, err
 	return res.Value, err
 }
 
+// BlockhashExpired reports that blockhash can't be used as of the latest finalized
+// block, which no fork can undo, and that block's slot. A blockhash too new to be
+// finalized also reads as expired: only trust slots past the time it was used.
+func (r *RPC) BlockhashExpired(ctx context.Context, blockhash string) (bool, uint64, error) {
+	var res struct {
+		Context struct {
+			Slot uint64 `json:"slot"`
+		} `json:"context"`
+		Value *bool `json:"value"`
+	}
+	err := r.call(ctx, "isBlockhashValid", []any{blockhash, map[string]any{"commitment": "finalized"}}, &res)
+	if err == nil && res.Value == nil {
+		err = errors.New("isBlockhashValid: no answer")
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	return !*res.Value, res.Context.Slot, nil
+}
+
 // BalanceChange is what a confirmed tx did to our wallet.
 type BalanceChange struct {
 	SolDelta   float64 // post - pre, includes network fee (negative on buys)
@@ -567,9 +600,9 @@ type BalanceChange struct {
 
 // GetBalanceChange reads a confirmed tx and returns our SOL and token deltas.
 func (r *RPC) GetBalanceChange(ctx context.Context, sig, owner, mint string) (BalanceChange, error) {
-	var tx struct {
+	var tx *struct {
 		BlockTime int64 `json:"blockTime"`
-		Meta      struct {
+		Meta      *struct {
 			Fee          uint64   `json:"fee"`
 			PreBalances  []uint64 `json:"preBalances"`
 			PostBalances []uint64 `json:"postBalances"`
@@ -588,6 +621,9 @@ func (r *RPC) GetBalanceChange(ctx context.Context, sig, owner, mint string) (Ba
 		"commitment": "confirmed", "maxSupportedTransactionVersion": 1}}, &tx)
 	if err != nil {
 		return BalanceChange{}, err
+	}
+	if tx == nil || tx.Meta == nil {
+		return BalanceChange{}, ErrTxNotFound
 	}
 	idx := -1
 	for i, k := range tx.Transaction.Message.AccountKeys {

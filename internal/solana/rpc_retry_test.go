@@ -56,3 +56,18 @@ func TestBalanceChangeCountsWrappedSOL(t *testing.T) {
 		t.Fatalf("SOL out %.4f (want 2.7515: 0.0015 native + 2.75 wrapped), tokens %v", got, bc.TokenDelta)
 	}
 }
+
+// A tx the node can't show yet comes back as null, which is not an empty tx.
+func TestNullTransactionIsNotFound(t *testing.T) {
+	for _, body := range []string{`{"jsonrpc":"2.0","id":1,"result":null}`, `{"jsonrpc":"2.0","id":1,"result":{"blockTime":1,"meta":null}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		r := NewRPC(srv.URL)
+		if _, err := r.GetBalanceChange(context.Background(), "SIG", "OWNER", "MINT"); !errors.Is(err, ErrTxNotFound) {
+			t.Errorf("GetBalanceChange: %v", err)
+		}
+		if _, err := r.GetTxEvents(context.Background(), "SIG"); !errors.Is(err, ErrTxNotFound) {
+			t.Errorf("GetTxEvents: %v", err)
+		}
+		srv.Close()
+	}
+}
