@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { Calendar, DayDetail, MonthGrid, MonthSummary, fmtDay, monthTotals, useMonth } from "@/components/PnlCalendar";
 import { Err, Seg, Stat } from "@/components/ui";
@@ -44,6 +45,7 @@ function RealCalendar() {
             </p>
           </details>
         </div>
+        <Link href="/history" className="btn">P&amp;L history</Link>
       </div>
       <Err {...api} />
       {!data ? !error && <div className="empty">Loading...</div> : <>
@@ -116,6 +118,7 @@ function PaperCalendar() {
             </p>
           </details>
         </div>
+        <Link href={wallet ? `/history?wallet=${wallet}` : "/history"} className="btn">{wallet ? <>{name(wallet)}&apos;s real history</> : <>Real P&amp;L history</>}</Link>
       </div>
       <div className="toolbar">
           <Seg value={wallet ? ("" as const) : mode} onChange={(v) => { if (v) { setWallet(""); setMode(v); } }}

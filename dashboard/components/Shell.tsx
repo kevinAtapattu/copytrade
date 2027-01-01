@@ -19,6 +19,7 @@ const groups: { title: string; links: NavLink[] }[] = [
     { href: "/", label: "Overview", hint: "How the paper copies are doing today", tab: "Overview", icon: "home" },
     { href: "/wallets", label: "Wallets", hint: "Every wallet we copy, ranked", watching: true, tab: "Wallets", icon: "list" },
     { href: "/calendar", label: "P&L calendar", hint: "Paper profit by day", tab: "Calendar", icon: "calendar" },
+    { href: "/history", label: "P&L history", hint: "Real past results by day, yours or any trader's" },
     { href: "/trades", label: "Trade log", hint: "Their trades and our copies", watching: true },
     { href: "/other-coins", label: "Other coins", hint: "How the copied wallet does on coins priced in other tokens" },
   ] },

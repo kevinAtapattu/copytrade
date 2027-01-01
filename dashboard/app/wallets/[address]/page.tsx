@@ -49,6 +49,7 @@ export default function WalletDetail() {
           {(status === "bench" || status === "paused") && <button type="button" className={`${p.action} ${p.primary}`} disabled={working} onClick={() => setAsk("live")}>{working ? "Working..." : "Make live"}</button>}
           {status === "live" && <button type="button" className={`${p.action} ${p.danger}`} disabled={working} onClick={() => setStatus(address, name, "bench")}>{working ? "Stopping..." : "Stop live"}</button>}
           {status === "dropped" && <button type="button" className={p.action} disabled={working} onClick={() => add(address)}>{working ? "Working..." : "Watch again"}</button>}
+          <Link className={p.action} href={`/history?wallet=${address}`}>P&amp;L history</Link>
           <Link className={p.action} href="/wallets">All wallets</Link>
         </div>
       </div>

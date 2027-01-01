@@ -73,6 +73,7 @@ function RealOverview() {
       <Hero label="Wallet balance" value={w ? (w.sol_usd ? usd(w.balance_sol * w.sol_usd) : sol(w.balance_sol)) : "-"}>
         <Today t={t} what="trades" tz="Eastern" />
         <div className="sub">{w ? `${sol(w.balance_sol)} free to trade. Open trades are on top of this.` : "No trading wallet set"}</div>
+        <Link href="/history" className="btn hero-link">P&amp;L history by day</Link>
       </Hero>
       <div className="card" style={{ marginBottom: 24 }}>
         <h3>Real P&amp;L by day</h3>
@@ -158,6 +159,7 @@ function PaperOverview() {
       <Hero label="Paper balance" value={usd(data.bankroll_usd + data.pnl.all)}>
         <Today t={t} what="copies" tz={tzName(t.tz) ?? t.tz} />
         <div className="sub">Started at {usd(data.bankroll_usd)}. Pretend money.</div>
+        <Link href="/history" className="btn hero-link">P&amp;L history by day</Link>
       </Hero>
       <div className="card" style={{ marginBottom: 24 }}>
         <h3>Paper balance change, by day{hasExec ? `, simulated vs auto-trader (${shownExec})` : ""}</h3>
