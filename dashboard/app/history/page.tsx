@@ -5,12 +5,12 @@ import { Suspense, useState } from "react";
 import { Chevron, WEEKDAYS, compact, fmtDay, tint } from "@/components/PnlCalendar";
 import { Err, Stat } from "@/components/ui";
 import { Wallet, useApi, useWalletNames } from "@/lib/api";
-import { pnlClass, short, usd } from "@/lib/format";
+import { pnlClass, short, ssol, usd } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/glossary";
-import { History, HistoryDay, Unit, monthCells, monthsBetween, shift, summarize } from "./history";
+import { History, HistoryDay, Unit, gapReasons, monthCells, monthsBetween, openMonth, shift, summarize } from "./history";
 
-const solAmount = (n: number) => `${n > 0 ? "+" : ""}${n.toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL`;
-const money = (n: number, unit: Unit) => (unit === "usd" ? usd(n, true) : solAmount(n));
+const exactSol = (n: number) => `${n > 0 ? "+" : ""}${n.toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL`;
+const money = (n: number, unit: Unit) => (unit === "usd" ? usd(n, true) : ssol(n));
 const monthName = (m: string) => new Date(`${m}-01T12:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const fullDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
@@ -35,8 +35,8 @@ function HistoryView() {
         <div>
           <h2>P&amp;L history</h2>
           <div className="sub">
-            {wallet ? <>Recorded sales by {nameOf(wallet)} at their own size, before fees.</> : <>Your closed real-money copies, after recorded fees.</>}
-            {" "}For paper copies, see the <Link href="/calendar" className="link">P&amp;L calendar</Link>.
+            {wallet ? <>What {nameOf(wallet)} made on their own trades, before fees. Not our profit.</> : <>Your closed real-money copies, after recorded fees.</>}
+            {" "}Our paper copies are on the <Link href="/calendar" className="link">P&amp;L calendar</Link>.
           </div>
         </div>
       </div>
@@ -60,30 +60,31 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const path = (m: string) => `history?month=${m}&wallet=${encodeURIComponent(wallet)}`;
-  // Any month's answer says when the trades on record start and end. This one finds the last active month.
+  // Any month's answer says when the trades on record start and end. This one finds the month to open on.
   const range = useApi<History>(path(thisMonth), 60000);
   const first = range.data?.first_date, last = range.data?.last_date;
-  const month = picked ?? last?.slice(0, 7) ?? null;
-  const other = useApi<History>(month && month !== thisMonth ? path(month) : null, 60000);
+  const want = picked ?? (first && last ? openMonth(first, last, thisMonth) : null);
+  const other = useApi<History>(want && want !== thisMonth ? path(want) : null, 60000);
+  // Nothing in the month before after all: open on this one.
+  const bare = !picked && other.data && !other.data.days?.length && last?.slice(0, 7) === thisMonth;
+  const month = bare ? thisMonth : want;
   const api = month === thisMonth ? range : other;
 
   if (!range.data) return range.error ? <Err error={range.error} /> : <div className="empty">Loading...</div>;
   const scan = range.data.coverage;
-  const scanDate = (at: string) => new Date(at).toLocaleString("en-CA", { timeZone: range.data!.timezone, dateStyle: "medium", timeStyle: "short" });
+  const scanDate = (at: string) => new Date(at).toLocaleDateString("en-US", { timeZone: range.data!.timezone, month: "short", day: "numeric", year: "numeric" });
   const coverage = wallet && <p className="sub">
-    {scan ? <>
-      <strong>{scan.complete ? "Latest scan complete" : "Latest scan partial"}</strong>
-      {scan.transfers_only && " · Token transfers only"}
-      {scan.covered_from ? ` · ${scanDate(scan.covered_from)} – ${scanDate(scan.run_at)} ET` : " · No verified date range"}
-      {scan.tx_errors > 0 && ` · ${scan.tx_errors} unreadable transactions`}.
-      {" "}Only supported pump.fun and PumpSwap trades are included. Earlier records may come from tracking.
-    </> : "Tracked records only. No scan on file."}
+    {!scan ? "We have only the trades we saw while watching, so some may be missing."
+      : !scan.covered_from ? `We could not check their past trades on ${scanDate(scan.run_at)}, so some may be missing.`
+      : scan.complete ? `All trades checked from ${scanDate(scan.covered_from)} to ${scanDate(scan.run_at)}.`
+      : `Trades checked from ${scanDate(scan.covered_from)} to ${scanDate(scan.run_at)}. Earlier ones may be missing.`}
+    {scan && scan.tx_errors > 0 && ` ${scan.tx_errors} could not be read.`}
   </p>;
   if (!first || !last || !month) {
     return (
       <div className="card"><div className="empty">
         {wallet ? <>No closed trades on record for {name} yet.</> : <>No real trades on record for your wallet yet. Pick a trader above to see theirs.</>}
-        {range.data.unmatched > 0 && <> {unmatchedNote(range.data.unmatched)}</>}
+        {range.data.unmatched > 0 && <> {leftOut(range.data.unmatched, range.data.gaps)}</>}
       </div>{coverage}</div>
     );
   }
@@ -115,7 +116,7 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
           <MonthResult s={s} active={days.length} excluded={unmatched} />
           <Grid month={month} days={days} gaps={gaps} s={s} first={first} last={last} sel={sel} onSelect={setSel} />
           <div className="cal-readout" role="status">
-            {day ? <DayResult d={day} excluded={gaps[day.date] ?? 0} /> : days.length > 0 ? <span className="muted">Each day shows its P&amp;L, then wins and losses. Pick a day for exact numbers.</span> : null}
+            {day ? <DayResult d={day} excluded={gaps[day.date] ?? 0} /> : days.length > 0 ? <span className="muted">Each day shows profit or loss, then coins won and lost. Pick a day for exact numbers.</span> : null}
           </div>
         </>}
       </div>
@@ -129,12 +130,12 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
       <section className="cal-caveats" aria-label="About this data">
         <h3>What this covers</h3>
         <ul className="plain">
-          <li>Records run from {fullDate(first)} to {fullDate(last)}.{api.data && <> {monthName(month)} has them on {days.length} of {count} days.</>}</li>
-          <li>A day without a P&amp;L has no matched result. There may have been no trading, or we may have missed it.</li>
+          <li>We have trades from {fullDate(first)} to {fullDate(last)}{api.data && <>, on {days.length} of {count} days in {monthName(month)}</>}.</li>
+          <li>{wallet ? "A blank day has no sale we could count. Only pump.fun and PumpSwap trades are included." : "A blank day has no closed trade."}</li>
           {s.unpriced > 0 && <li>{s.unpriced} {s.unpriced === 1 ? "day has" : "days have"} no dollar price on record, so this month is shown in SOL.</li>}
-          {unmatched > 0 && <li>{unmatchedNote(unmatched)} Totals on days marked excluded are incomplete.</li>}
+          {unmatched > 0 && <li>{leftOut(unmatched, api.data?.gaps)}</li>}
           {api.data?.truncated && <li role="alert">History reached the record limit. Earlier activity may be missing.</li>}
-          <li>{wallet ? "Sales of the same token on one day count as one result. USD values use nearby recorded SOL prices." : "Each closed position counts once. Open positions are excluded."}</li>
+          <li>{wallet ? "Sales of the same coin on one day count as one win or loss." : "Each closed position counts once. Open positions are excluded."}</li>
           <li>Days follow {eastern ? "Eastern time" : tz}.</li>
         </ul>
       </section>
@@ -142,24 +143,23 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   );
 }
 
-const unmatchedNote = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "result is" : "results are"} excluded because of missing trades, incomplete prices or unsupported quote tokens.`;
-
-const excludedNote = (n: number) => `${n.toLocaleString("en-US")} excluded`;
+const excludedNote = (n: number) => `${n.toLocaleString("en-US")} left out`;
+const leftOut = (n: number, gaps?: Record<string, number>) => `${excludedNote(n)} of these totals: ${gapReasons(gaps) || "we could not work out the result"}.`;
 
 // The month's total, with wins and losses on one scale.
 function MonthResult({ s, active, excluded }: { s: ReturnType<typeof summarize>; active: number; excluded: number }) {
-  if (!active) return <div className="cal-sum"><span className="muted">{excluded > 0 ? `No matched results this month, ${excludedNote(excluded)}` : "No closed trades on record this month"}</span></div>;
+  if (!active) return <div className="cal-sum"><span className="muted">{excluded > 0 ? `Nothing we could count this month, ${excludedNote(excluded)}` : "No closed trades on record this month"}</span></div>;
   const decided = s.wins + s.losses;
   const bar = (n: number, cls: string) => <i className={cls} style={{ width: `${(n / Math.max(s.wins, s.losses, 1)) * 100}%` }} />;
   return (
     <div className="cal-sum">
       <div>
         <div className={`hero-value ${pnlClass(s.total)}`}>{money(s.total, s.unit)}</div>
-        {s.unit === "usd" && <div className="sub">{solAmount(s.sol)}</div>}
+        {s.unit === "usd" && <div className="sub">{ssol(s.sol)}</div>}
       </div>
       <div className="versus">
-        <span>Won</span>{bar(s.wins, "")}<b>{s.wins}</b>
-        <span>Lost</span>{bar(s.losses, "down")}<b>{s.losses}</b>
+        <span>Won</span>{bar(s.wins, "")}<b>{s.wins.toLocaleString("en-US")}</b>
+        <span>Lost</span>{bar(s.losses, "down")}<b>{s.losses.toLocaleString("en-US")}</b>
         <span className="sub">{decided ? `${Math.round((s.wins / decided) * 100)}% won` : "No wins or losses"}{s.flat > 0 && `, ${s.flat} broke even`}{excluded > 0 && `, ${excludedNote(excluded)}`}</span>
       </div>
     </div>
@@ -178,7 +178,7 @@ function Grid({ month, days, gaps, s, first, last, sel, onSelect }: {
         {monthCells(month).map((date, i) => {
           if (!date) return <div key={i} className="cal-cell" />;
           const d = byDate.get(date), n = Number(date.slice(8)), gap = gaps[date] ?? 0;
-          const excluded = gap > 0 && <span className="cal-wl muted"><span className="full">{excludedNote(gap)}</span><span className="compact">{gap} ex.</span></span>;
+          const excluded = gap > 0 && <span className="cal-wl cal-out">{excludedNote(gap)}</span>;
           if (!d) return <div key={date} className={`cal-cell${date >= first && date <= last ? " quiet" : ""}`}><span className="cal-day">{n}</span>{excluded}</div>;
           const pnl = s.pnl(d);
           return (
@@ -202,7 +202,7 @@ function DayResult({ d, excluded }: { d: HistoryDay; excluded: number }) {
     <>
       <b>{fmtDay(d.date)}</b>
       {d.pnl_usd != null && <span className={pnlClass(d.pnl_usd)}>{usd(d.pnl_usd, true)}</span>}
-      <span className={d.pnl_usd == null ? pnlClass(d.pnl_sol) : "muted"}>{solAmount(d.pnl_sol)}</span>
+      <span className={d.pnl_usd == null ? pnlClass(d.pnl_sol) : "muted"}>{exactSol(d.pnl_sol)}</span>
       <span>{d.wins} won, {d.losses} lost{d.flat > 0 && `, ${d.flat} broke even`}{excluded > 0 && `, ${excludedNote(excluded)}`}</span>
     </>
   );

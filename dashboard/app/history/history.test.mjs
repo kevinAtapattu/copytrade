@@ -1,7 +1,7 @@
 // Run: node --test app/history/history.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { monthCells, monthsBetween, summarize } from "./history.ts";
+import { gapReasons, monthCells, monthsBetween, openMonth, summarize } from "./history.ts";
 
 const day = (date, pnl_usd, pnl_sol, wins = 0, losses = 0, flat = 0) => ({ date, pnl_usd, pnl_sol, wins, losses, flat });
 
@@ -29,4 +29,16 @@ test("weeks start on Sunday and leap days count", () => {
   const feb = monthCells("2028-02"); // starts on a Tuesday
   assert.deepEqual(feb.slice(0, 3), [null, null, "2028-02-01"]);
   assert.equal(feb.at(-1), "2028-02-29");
+});
+
+test("the first week of a month opens on the month before, if we have it", () => {
+  assert.equal(openMonth("2026-11-07", "2027-01-01", "2027-01"), "2026-12");
+  assert.equal(openMonth("2026-11-07", "2027-01-08", "2027-01"), "2027-01");
+  assert.equal(openMonth("2027-01-01", "2027-01-02", "2027-01"), "2027-01");
+  assert.equal(openMonth("2026-11-07", "2026-12-03", "2027-01"), "2026-12"); // last active month
+});
+
+test("left out sales are explained, biggest reason first", () => {
+  assert.equal(gapReasons({ missing_buy: 14, other_coin: 1096 }), "1,096 paid in a coin other than SOL, 14 where we never saw the buy");
+  assert.equal(gapReasons(undefined), "");
 });

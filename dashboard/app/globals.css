@@ -238,6 +238,7 @@ button.cal-cell.sel { border-color: var(--text-primary); box-shadow: inset 0 0 0
 .cal-cell.quiet { border: 1px solid var(--border); }
 .cal-wl { font-size: 12px; font-variant-numeric: tabular-nums; }
 .cal-wl .compact { display: none; }
+.cal-out { color: var(--text-secondary); }
 .cal-readout { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 16px; min-height: 20px; font-variant-numeric: tabular-nums; }
 .cal-caveats { margin-top: 32px; }
 .cal-caveats h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
@@ -321,6 +322,9 @@ button.cal-cell.sel { border-color: var(--text-primary); box-shadow: inset 0 0 0
   .cal-hist .cal-cell { min-height: 64px; }
   .cal-hist .cal-head select { flex: 1; min-width: 0; }
   .cal-wl { font-size: 11px; }
+  /* No room under a result: the month line and the picked day still give the count. */
+  .cal-out { text-align: center; line-height: 1.2; }
+  button .cal-out { display: none; }
   .cal-pnl .full { display: none; }
   .cal-pnl .compact { display: inline; }
   .cal-weeks { display: block; margin-top: 8px; }

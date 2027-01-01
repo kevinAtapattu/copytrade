@@ -11,7 +11,12 @@ export const spct = (n: number | undefined | null, digits = 0) =>
 export const num = (n: number | undefined | null, digits = 2) =>
   n == null || Number.isNaN(n) ? "-" : n.toLocaleString("en-US", { maximumFractionDigits: digits });
 export const sol = (n: number | undefined | null) => (n == null ? "-" : `${n.toFixed(4)} SOL`);
-export const ssol = (n: number | undefined | null) => (n == null ? "-" : `${n > 0 ? "+" : ""}${num(n)} SOL`);
+// Signed SOL. Big amounts drop the decimals, tiny ones keep three so they don't round to 0.
+export const ssol = (n: number | undefined | null) => {
+  if (n == null || Number.isNaN(n)) return "-";
+  const a = Math.abs(n), digits = a >= 99.995 ? 0 : a >= 0.1 || a < 0.0005 ? 2 : 3;
+  return `${n.toLocaleString("en-US", { signDisplay: "exceptZero", minimumFractionDigits: digits, maximumFractionDigits: digits })} SOL`;
+};
 export const short = (a: string | undefined) => (!a ? "-" : a.length <= 10 ? a : `${a.slice(0, 4)}..${a.slice(-4)}`);
 export const price = (n: number | undefined | null) => (n == null || n === 0 ? "-" : n.toExponential(3));
 export const ago = (iso: string | undefined | null) => {
