@@ -1,11 +1,34 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import Link from "next/link";
-import { pnlClass, short } from "@/lib/format";
+import { pnlClass, short, usd } from "@/lib/format";
 
-// Term underlines a word and explains it on hover or focus (plain-language help).
+// Term underlines a word and explains it: on hover, or on tap since phones can't hover.
 export function Term({ help, children }: { help: string; children: React.ReactNode }) {
-  return <span className="term" title={help} tabIndex={0}>{children}</span>;
+  const id = useId();
+  return (
+    <>
+      <button type="button" className="term" title={help} popoverTarget={id}>{children}</button>
+      <span id={id} popover="auto" className="help">{help}</span>
+    </>
+  );
+}
+
+// Hero is the one number a page is about, with what changed under it.
+export function Hero({ label, value, children }: { label: string; value: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <section className="hero" aria-label={label}>
+      <div className="hero-label">{label}</div>
+      <div className="hero-value">{value}</div>
+      {children}
+    </section>
+  );
+}
+
+// Mark is what an open position would make if sold now, saying so when its price is missing or old.
+export function Mark({ p }: { p: { mark_pnl_usd?: number; mark_stale?: boolean } }) {
+  if (p.mark_pnl_usd == null) return <span className="muted">no price</span>;
+  return <><span className={pnlClass(p.mark_pnl_usd)}>{usd(p.mark_pnl_usd, true)}</span>{p.mark_stale && <span className="muted"> old price</span>}</>;
 }
 
 export function Stat({ label, value, hint, tone, help }: { label: string; value: React.ReactNode; hint?: React.ReactNode; tone?: number; help?: string }) {
@@ -18,7 +41,23 @@ export function Stat({ label, value, hint, tone, help }: { label: string; value:
   );
 }
 
-export function Err({ error }: { error: string | null }) {
+// Err covers both ways a page can be wrong: no data at all, or numbers that stopped
+// updating. Pass everything useApi returns (<Err {...api} />) to get the second one.
+const OLD_MS = 3 * 60_000;
+export function Err({ error, updatedAt }: { error: string | null; updatedAt?: number | null }) {
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  if (updatedAt && (error || now - updatedAt > OLD_MS)) {
+    const at = new Date(updatedAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    return (
+      <div className="err old" role="status">
+        Old numbers, last updated {at}. {error ? `Refreshing failed: ${error}. ` : ""}Trying again on its own.
+      </div>
+    );
+  }
   if (!error) return null;
   return <div className="err" role="alert">Could not load data: {error}. Is the API running? Start it with <span className="mono">make up</span>.</div>;
 }
@@ -71,11 +110,12 @@ export function Table<T>({ rows, cols, initialSort, empty = "Nothing yet", rowKe
           <tr>
             {cols.map((c) => (
               <th key={c.key} className={`${c.num ? "num" : ""} ${c.sort ? "sortable" : ""} ${c.hideSm ? "hide-sm" : ""}`} title={c.help}
-                aria-sort={sort?.key === c.key ? (sort.desc ? "descending" : "ascending") : undefined}
-                tabIndex={c.sort ? 0 : undefined}
-                onKeyDown={(e) => c.sort && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSort({ key: c.key, desc: sort?.key === c.key ? !sort.desc : true }))}
-                onClick={() => c.sort && setSort({ key: c.key, desc: sort?.key === c.key ? !sort.desc : true })}>
-                <span className={c.help ? "term" : ""}>{c.label}</span>{sort?.key === c.key ? (sort.desc ? " ↓" : " ↑") : ""}
+                aria-sort={sort?.key === c.key ? (sort.desc ? "descending" : "ascending") : undefined}>
+                {c.sort ? (
+                  <button type="button" onClick={() => setSort({ key: c.key, desc: sort?.key === c.key ? !sort.desc : true })}>
+                    <span className={c.help ? "term" : ""}>{c.label}</span>{sort?.key === c.key && <span aria-hidden="true">{sort.desc ? " ↓" : " ↑"}</span>}
+                  </button>
+                ) : <span className={c.help ? "term" : ""}>{c.label}</span>}
               </th>
             ))}
           </tr>
