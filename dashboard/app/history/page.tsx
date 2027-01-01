@@ -72,11 +72,11 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const scanDate = (at: string) => new Date(at).toLocaleString("en-CA", { timeZone: range.data!.timezone, dateStyle: "medium", timeStyle: "short" });
   const coverage = wallet && <p className="sub">
     {scan ? <>
-      <strong>{scan.complete ? "Scan complete" : "Partial scan"}</strong>
+      <strong>{scan.complete ? "Latest scan complete" : "Latest scan partial"}</strong>
       {scan.covered_from ? ` · ${scanDate(scan.covered_from)} – ${scanDate(scan.run_at)} ET` : " · No verified date range"}
       {scan.tx_errors > 0 && ` · ${scan.tx_errors} unreadable transactions`}.
       {" "}Only supported pump.fun and PumpSwap trades are included. Earlier records may come from tracking.
-    </> : "Tracked records only. No completed scan on file."}
+    </> : "Tracked records only. No scan on file."}
   </p>;
   if (!first || !last || !month) {
     return (
@@ -96,6 +96,7 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const tz = range.data.timezone;
   const eastern = tz === "America/Toronto" || tz === "America/New_York";
   const unmatched = api.data?.unmatched ?? 0;
+  const gaps = api.data?.gap_days ?? {};
   return (
     <>
       <Err {...api} />
@@ -110,10 +111,10 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
           <button type="button" className="btn icon" onClick={() => go(shift(month, 1))} disabled={month >= months[0]} aria-label="Next month"><Chevron d="m9.5 6 6 6-6 6" /></button>
         </div>
         {!api.data ? <div className="empty" role="status">{api.error ? `${monthName(month)} did not load` : `Loading ${monthName(month)}...`}</div> : <>
-          <MonthResult s={s} active={days.length} />
-          <Grid month={month} days={days} s={s} first={first} last={last} sel={sel} onSelect={setSel} />
+          <MonthResult s={s} active={days.length} excluded={unmatched} />
+          <Grid month={month} days={days} gaps={gaps} s={s} first={first} last={last} sel={sel} onSelect={setSel} />
           <div className="cal-readout" role="status">
-            {day ? <DayResult d={day} /> : days.length > 0 ? <span className="muted">Each day shows its P&amp;L, then wins and losses. Pick a day for exact numbers.</span> : null}
+            {day ? <DayResult d={day} excluded={gaps[day.date] ?? 0} /> : days.length > 0 ? <span className="muted">Each day shows its P&amp;L, then wins and losses. Pick a day for exact numbers.</span> : null}
           </div>
         </>}
       </div>
@@ -128,9 +129,9 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
         <h3>What this covers</h3>
         <ul className="plain">
           <li>Records run from {fullDate(first)} to {fullDate(last)}.{api.data && <> {monthName(month)} has them on {days.length} of {count} days.</>}</li>
-          <li>A blank day means we have no matched result for it. There may have been no trading, or we may have missed it.</li>
+          <li>A day without a P&amp;L has no matched result. There may have been no trading, or we may have missed it.</li>
           {s.unpriced > 0 && <li>{s.unpriced} {s.unpriced === 1 ? "day has" : "days have"} no dollar price on record, so this month is shown in SOL.</li>}
-          {unmatched > 0 && <li>{unmatchedNote(unmatched)}</li>}
+          {unmatched > 0 && <li>{unmatchedNote(unmatched)} Totals on days marked excluded are incomplete.</li>}
           {api.data?.truncated && <li role="alert">History reached the record limit. Earlier activity may be missing.</li>}
           <li>{wallet ? "Sales of the same token on one day count as one result. USD values use nearby recorded SOL prices." : "Each closed position counts once. Open positions are excluded."}</li>
           <li>Days follow {eastern ? "Eastern time" : tz}.</li>
@@ -142,9 +143,11 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
 
 const unmatchedNote = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "result is" : "results are"} excluded because of missing trades, incomplete prices or unsupported quote tokens.`;
 
+const excludedNote = (n: number) => `${n.toLocaleString("en-US")} excluded`;
+
 // The month's total, with wins and losses on one scale.
-function MonthResult({ s, active }: { s: ReturnType<typeof summarize>; active: number }) {
-  if (!active) return <div className="cal-sum"><span className="muted">No closed trades on record this month</span></div>;
+function MonthResult({ s, active, excluded }: { s: ReturnType<typeof summarize>; active: number; excluded: number }) {
+  if (!active) return <div className="cal-sum"><span className="muted">{excluded > 0 ? `No matched results this month, ${excludedNote(excluded)}` : "No closed trades on record this month"}</span></div>;
   const decided = s.wins + s.losses;
   const bar = (n: number, cls: string) => <i className={cls} style={{ width: `${(n / Math.max(s.wins, s.losses, 1)) * 100}%` }} />;
   return (
@@ -156,14 +159,14 @@ function MonthResult({ s, active }: { s: ReturnType<typeof summarize>; active: n
       <div className="versus">
         <span>Won</span>{bar(s.wins, "")}<b>{s.wins}</b>
         <span>Lost</span>{bar(s.losses, "down")}<b>{s.losses}</b>
-        <span className="sub">{decided ? `${Math.round((s.wins / decided) * 100)}% won` : "No wins or losses"}{s.flat > 0 && `, ${s.flat} broke even`}</span>
+        <span className="sub">{decided ? `${Math.round((s.wins / decided) * 100)}% won` : "No wins or losses"}{s.flat > 0 && `, ${s.flat} broke even`}{excluded > 0 && `, ${excludedNote(excluded)}`}</span>
       </div>
     </div>
   );
 }
 
-function Grid({ month, days, s, first, last, sel, onSelect }: {
-  month: string; days: HistoryDay[]; s: ReturnType<typeof summarize>; first: string; last: string; sel: string | null; onSelect: (d: string | null) => void;
+function Grid({ month, days, gaps, s, first, last, sel, onSelect }: {
+  month: string; days: HistoryDay[]; gaps: Record<string, number>; s: ReturnType<typeof summarize>; first: string; last: string; sel: string | null; onSelect: (d: string | null) => void;
 }) {
   const byDate = new Map(days.map((d) => [d.date, d]));
   const maxAbs = Math.max(...days.map((d) => Math.abs(s.pnl(d)))) || 1;
@@ -173,16 +176,18 @@ function Grid({ month, days, s, first, last, sel, onSelect }: {
       <div className="cal-row">
         {monthCells(month).map((date, i) => {
           if (!date) return <div key={i} className="cal-cell" />;
-          const d = byDate.get(date), n = Number(date.slice(8));
-          if (!d) return <div key={date} className={`cal-cell${date >= first && date <= last ? " quiet" : ""}`}><span className="cal-day">{n}</span></div>;
+          const d = byDate.get(date), n = Number(date.slice(8)), gap = gaps[date] ?? 0;
+          const excluded = gap > 0 && <span className="cal-wl muted"><span className="full">{excludedNote(gap)}</span><span className="compact">{gap} ex.</span></span>;
+          if (!d) return <div key={date} className={`cal-cell${date >= first && date <= last ? " quiet" : ""}`}><span className="cal-day">{n}</span>{excluded}</div>;
           const pnl = s.pnl(d);
           return (
             <button key={date} type="button" aria-pressed={sel === date} onClick={() => onSelect(sel === date ? null : date)}
-              aria-label={`${fmtDay(date)}: ${money(pnl, s.unit)}, ${d.wins} won, ${d.losses} lost${d.flat ? `, ${d.flat} broke even` : ""}`}
+              aria-label={`${fmtDay(date)}: ${money(pnl, s.unit)}, ${d.wins} won, ${d.losses} lost${d.flat ? `, ${d.flat} broke even` : ""}${gap ? `, ${excludedNote(gap)}` : ""}`}
               className={`cal-cell${pnl > 0 ? " won" : pnl < 0 ? " lost" : ""}${sel === date ? " sel" : ""}`} style={pnl ? tint(pnl, maxAbs) : undefined}>
               <span className="cal-day">{n}</span>
               <span className="cal-pnl"><span className="full">{money(pnl, s.unit)}</span><span className="compact">{compact(pnl)}</span></span>
               <span className="cal-wl"><span className="full">{d.wins}W {d.losses}L</span><span className="compact">{d.wins}-{d.losses}</span></span>
+              {excluded}
             </button>
           );
         })}
@@ -191,13 +196,13 @@ function Grid({ month, days, s, first, last, sel, onSelect }: {
   );
 }
 
-function DayResult({ d }: { d: HistoryDay }) {
+function DayResult({ d, excluded }: { d: HistoryDay; excluded: number }) {
   return (
     <>
       <b>{fmtDay(d.date)}</b>
       {d.pnl_usd != null && <span className={pnlClass(d.pnl_usd)}>{usd(d.pnl_usd, true)}</span>}
       <span className={d.pnl_usd == null ? pnlClass(d.pnl_sol) : "muted"}>{solAmount(d.pnl_sol)}</span>
-      <span>{d.wins} won, {d.losses} lost{d.flat > 0 && `, ${d.flat} broke even`}</span>
+      <span>{d.wins} won, {d.losses} lost{d.flat > 0 && `, ${d.flat} broke even`}{excluded > 0 && `, ${excludedNote(excluded)}`}</span>
     </>
   );
 }

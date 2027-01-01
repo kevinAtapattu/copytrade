@@ -1,6 +1,6 @@
 // GET /api/history: one wallet's own closed trades by day, full size. Not our copies of them.
 export type HistoryDay = { date: string; pnl_usd: number | null; pnl_sol: number; wins: number; losses: number; flat: number };
-export type History = { month: string; timezone: string; days: HistoryDay[] | null; first_date: string | null; last_date: string | null; unmatched: number; truncated?: boolean; coverage?: { run_at: string; covered_from: string | null; complete: boolean; tx_errors: number } };
+export type History = { month: string; timezone: string; days: HistoryDay[] | null; first_date: string | null; last_date: string | null; unmatched: number; gap_days?: Record<string, number>; truncated?: boolean; coverage?: { run_at: string; covered_from: string | null; complete: boolean; tx_errors: number } };
 export type Unit = "usd" | "sol";
 
 // A total in dollars that skips the days without a dollar price would be wrong, so one
