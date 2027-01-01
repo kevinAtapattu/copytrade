@@ -25,6 +25,9 @@ type Replay struct {
 	// AfterEach runs after every delivered or skipped message with its event time,
 	// letting the driver advance event-time clocks in other components.
 	AfterEach func(at time.Time)
+	// BeforeEach runs before a message is delivered, with its event time. Price reads
+	// that came due since the last message belong here: after delivery they are late.
+	BeforeEach func(at time.Time)
 
 	mu       sync.Mutex
 	paused   bool
@@ -71,6 +74,9 @@ func (r *Replay) Run(ctx context.Context, h Handler) error {
 	for _, l := range r.lines {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if r.BeforeEach != nil {
+			r.BeforeEach(l.At)
 		}
 		t, ok := ParsePumpPortal(l.Msg, l.At)
 		if ok {

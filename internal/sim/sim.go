@@ -4,6 +4,11 @@
 // Time is event time: each trade carries received_at. A fill due at T+d uses the
 // curve state after the last trade at or before T+d. It is finalized when a
 // later trade on that mint arrives, or when Tick(now) passes T+d+Grace.
+//
+// That needs every trade on the mint. With Params.Sampled (snapshot mode) we only
+// see reads and tracked trades, so the last state before T+d may be stale: a fill
+// takes the first price observed at or after T+d, and FillAt is when it was observed.
+// See docs/simulation.md.
 package sim
 
 import (
@@ -26,11 +31,21 @@ import (
 // Dust: below this our simulated token balance counts as fully sold.
 const Dust = 1e-6
 
+// sellWait is how long a sampled sell waits for a price (the executor retries a
+// failed sell for as long). After that the exit check has to close the copy.
+const sellWait = 5 * time.Minute
+
 type Params struct {
 	SizeUSD float64
 	Delays  []int
 	Fees    curve.Fees
 	Grace   time.Duration // wait this long past due for late trades before finalizing on Tick
+	// Sampled: prices are periodic reads, not the full trade stream. A buy with no
+	// price within Grace of its due time is skipped, never filled at an older one.
+	Sampled bool
+	// The executor's per-copy rules (exec.Risk). 0 = off.
+	MinTargetSol float64
+	StopLossPct  float64
 }
 
 // Sink is notified of every simulated fill (used to publish events).
@@ -54,9 +69,9 @@ type Engine struct {
 
 type mintState struct {
 	st       curve.State
-	at       time.Time
-	migrated bool // graduated and we have no PumpSwap price: frozen at the last curve state
-	amm      bool // priced from its PumpSwap pool
+	at       time.Time // last observation, priced or not
+	migrated bool      // graduated and we have no PumpSwap price: frozen at the last curve state
+	amm      bool      // priced from its PumpSwap pool
 }
 
 type posKey struct {
@@ -105,7 +120,9 @@ func (e *Engine) HandleTrade(ctx context.Context, t model.Trade) {
 	e.lastWall = e.Wall()
 
 	// 1. Fills due strictly before this trade see the state before it.
-	e.finalizeMint(ctx, t.Mint, func(p pending) bool { return p.due.Before(t.ReceivedAt) })
+	if !e.P.Sampled {
+		e.finalizeMint(ctx, t.Mint, func(p pending) bool { return p.due.Before(t.ReceivedAt) })
+	}
 
 	// 2. Advance curve state.
 	ms := e.mints[t.Mint]
@@ -113,18 +130,25 @@ func (e *Engine) HandleTrade(ctx context.Context, t model.Trade) {
 		ms = &mintState{}
 		e.mints[t.Mint] = ms
 	}
+	priced := false
 	switch {
+	case t.ReceivedAt.Before(ms.at): // delivered late: never replace a newer price
+	case e.P.Sampled && t.IsTarget && t.Side == model.SideSell && t.TokenAmount == 0 && model.Priced(t.Pool):
+		// Exit check's synthetic sell: it carries the last stored price, not a new one.
 	case t.Pool == model.PoolPumpSwap && t.VSol > 0 && t.VTokens > 0:
 		ms.st = curve.State{VSol: t.VSol, VTokens: t.VTokens, AMM: true}
 		ms.at = t.ReceivedAt
 		ms.amm, ms.migrated = true, false
+		priced = true
 	case !model.Priced(t.Pool):
 		if !ms.amm { // a late "curve complete" read must not undo a pool price
 			ms.migrated = true
+			ms.at = t.ReceivedAt
 		}
 	case t.VSol > 0 && t.VTokens > 0 && !ms.amm:
 		ms.st = curve.State{VSol: t.VSol, VTokens: t.VTokens}
 		ms.at = t.ReceivedAt
+		priced = true
 	}
 
 	// 3. Schedule copies of target trades.
@@ -136,6 +160,15 @@ func (e *Engine) HandleTrade(ctx context.Context, t model.Trade) {
 		sort.SliceStable(q, func(i, j int) bool { return q[i].due.Before(q[j].due) })
 		e.pending[t.Mint] = q
 	}
+
+	// 4. Sampled fills take the first price at or after their due time. It may have
+	// been read before this trade was decoded, so this runs after scheduling.
+	if e.P.Sampled {
+		e.finalizeMint(ctx, t.Mint, func(p pending) bool { return !p.due.After(ms.at) })
+	}
+	if priced {
+		e.stopLoss(ctx, t, ms)
+	}
 }
 
 // Tick finalizes fills whose due time + grace has passed with no newer trade.
@@ -144,7 +177,12 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) {
 	defer e.mu.Unlock()
 	cut := now.Add(-e.P.Grace)
 	for mint := range e.pending {
-		e.finalizeMint(ctx, mint, func(p pending) bool { return !p.due.After(cut) })
+		e.finalizeMint(ctx, mint, func(p pending) bool {
+			if e.P.Sampled && p.target.Side == model.SideSell && model.Priced(p.target.Pool) {
+				return !p.due.After(now.Add(-sellWait))
+			}
+			return !p.due.After(cut)
+		})
 	}
 }
 
@@ -218,18 +256,60 @@ func (e *Engine) fill(ctx context.Context, p pending) {
 	ms := e.mints[t.Mint]
 	key := posKey{t.Trader, t.Mint, p.delay}
 	pos := e.positions[key]
+	noPrice := false
+	if e.P.Sampled && model.Priced(t.Pool) { // no reads are scheduled for other pools
+		wait := e.P.Grace
+		if t.Side == model.SideSell {
+			wait = sellWait
+		}
+		noPrice = ms == nil || ms.at.Before(p.due) || ms.at.Sub(p.due) > wait
+		if !noPrice {
+			s.FillAt = ms.at
+		}
+	}
 
 	switch {
 	case t.Pool == "nonsol":
 		s.Skipped, s.SkipReason = true, "token is priced in another coin, not SOL (not copied)"
 	case ms == nil || !ms.st.Valid():
 		s.Skipped, s.SkipReason = true, "no curve state"
+	case noPrice && (pos != nil) == (t.Side == model.SideSell): // otherwise skipped below for a better reason
+		s.Skipped, s.SkipReason = true, "no price read in time"
 	case t.Side == model.SideBuy:
-		e.fillBuy(&s, ms, pos, key)
+		e.fillBuy(&s, ms, pos, key, t)
 	default:
-		e.fillSell(&s, ms, pos, key, t)
+		e.fillSell(&s, ms, pos, SellFraction(t))
 	}
+	e.commit(ctx, s, key)
+}
 
+// stopLoss sells copies whose value fell StopLossPct below what is still invested,
+// with the executor's formula. Like its paper fills, it fills at the price that
+// tripped it.
+func (e *Engine) stopLoss(ctx context.Context, t model.Trade, ms *mintState) {
+	if e.P.StopLossPct <= 0 {
+		return
+	}
+	for key, pos := range e.positions {
+		basis := pos.CostSol - pos.ProceedsSol
+		if key.mint != t.Mint || basis <= 0 || ms.st.Price()*pos.TokensHeld > basis*(1-e.P.StopLossPct/100) {
+			continue
+		}
+		// "stop:" keeps this row apart from the copy of the same target trade.
+		s := model.SimTrade{
+			ID: ID("stop", t.Signature, pos.ID), TargetSig: "stop:" + t.Signature, Wallet: key.wallet, Mint: key.mint,
+			DelayS: key.delay, Side: model.SideSell, TargetAt: t.ReceivedAt, FillAt: t.ReceivedAt, TargetPrice: t.Price(),
+		}
+		e.fillSell(&s, ms, pos, 1)
+		if !s.Skipped {
+			s.SkipReason = "stop loss"
+		}
+		e.commit(ctx, s, key)
+	}
+}
+
+// commit stores a fill and the position it touched, and announces it.
+func (e *Engine) commit(ctx context.Context, s model.SimTrade, key posKey) {
 	if err := e.Store.InsertSimTrade(ctx, s); err != nil {
 		slog.Warn("insert sim trade", "err", err)
 	}
@@ -256,7 +336,7 @@ func (e *Engine) positionFor(s model.SimTrade, key posKey) *model.SimPosition {
 	return e.positions[key]
 }
 
-func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPosition, key posKey) {
+func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPosition, key posKey, target model.Trade) {
 	if ms.migrated {
 		s.Skipped, s.SkipReason = true, "not on a SOL bonding curve (migrated or non-SOL quote)"
 		return
@@ -264,6 +344,11 @@ func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPositio
 	if pos != nil {
 		// Fixed size per position: extra target buys while we hold are not copied.
 		s.Skipped, s.SkipReason, s.PositionID = true, "already in position", pos.ID
+		return
+	}
+	if e.P.MinTargetSol > 0 && target.SolAmount < e.P.MinTargetSol {
+		s.Skipped = true
+		s.SkipReason = fmt.Sprintf("their buy was only %.3f SOL (we copy %.2f SOL+)", target.SolAmount, e.P.MinTargetSol)
 		return
 	}
 	solUSD := e.Price.SOLUSD()
@@ -283,13 +368,12 @@ func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPositio
 	e.positions[key] = np
 }
 
-func (e *Engine) fillSell(s *model.SimTrade, ms *mintState, pos *model.SimPosition, key posKey, t model.Trade) {
+func (e *Engine) fillSell(s *model.SimTrade, ms *mintState, pos *model.SimPosition, frac float64) {
 	if pos == nil {
 		s.Skipped, s.SkipReason = true, "no open position"
 		return
 	}
 	s.SolUSD = pos.SolUSD
-	frac := SellFraction(t)
 	s.SellFraction = frac
 	tokens := pos.TokensHeld * frac
 	if frac >= 0.999 || pos.TokensHeld-tokens < Dust {
@@ -347,10 +431,12 @@ func ID(parts ...string) string {
 }
 
 // FeesFrom builds the fee model from config. Paper copies pay what the live
-// trader would: PumpPortal's trade fee on every buy and sell, unless a different
-// bot fee is configured (BOT_FEE_ENABLED).
+// trader would (same as exec.Paper): PumpPortal's trade fee on every buy and sell,
+// unless a different bot fee is configured (BOT_FEE_ENABLED), plus the executor's
+// priority fee and Jito tip.
 func FeesFrom(c config.Config) curve.Fees {
-	f := curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct, NetworkSol: c.BaseFeeSol + c.PriorityFeeSol}
+	f := curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct,
+		NetworkSol: c.BaseFeeSol + c.ExecPriorityFee + c.JitoTipSol}
 	if c.BotFeeEnabled {
 		f.BotPct = c.BotFeePct
 	}

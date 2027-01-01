@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -89,6 +90,45 @@ func TestTickPublishesFillAndMarkReads(t *testing.T) {
 	}
 }
 
+// Live reads return the chain's current state, so they carry the time they came
+// back, including after a failed first try and on PumpSwap pools.
+func TestLiveReadsStampedWhenObserved(t *testing.T) {
+	if New(RPCReader{}, nil, nil, nil, 0).Wall == nil {
+		t.Fatal("an RPC reader must stamp with the wall clock")
+	}
+	r := &failOnce{fakeReader{accts: map[string]curve.Account{"C1": {State: curve.State{VSol: 40, VTokens: 8e8}}}}}
+	b := bus.NewMemory()
+	var got []model.Trade
+	b.Register(bus.StreamTrades, func(_ context.Context, p []byte) error {
+		var tr model.Trade
+		_ = jsonUnmarshal(p, &tr)
+		got = append(got, tr)
+		return nil
+	})
+	s := New(r, b, store.NewMemory(), []int{2}, 0)
+	now := t0
+	s.Wall = func() time.Time { return now.Add(300 * time.Millisecond) } // each read takes 300ms
+	ctx := context.Background()
+	s.OnTrade(model.Trade{Mint: "M1", BondingCurveKey: "C1", IsTarget: true, Pool: "pump", ReceivedAt: t0})
+	for _, d := range []time.Duration{2100 * time.Millisecond, 4 * time.Second} { // the first read fails
+		now = t0.Add(d)
+		s.Tick(ctx, now)
+	}
+	if len(got) != 1 || !got[0].ReceivedAt.Equal(t0.Add(4300*time.Millisecond)) {
+		t.Fatalf("want one read stamped +4.3s, got %+v", got)
+	}
+}
+
+type failOnce struct{ fakeReader }
+
+func (f *failOnce) Read(ctx context.Context, keys []string, at time.Time) ([]Result, error) {
+	if f.calls == 0 {
+		f.calls++
+		return nil, errors.New("rpc down")
+	}
+	return f.fakeReader.Read(ctx, keys, at)
+}
+
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 
 type fakeAccounts map[string][]byte
@@ -139,11 +179,16 @@ func TestGraduatedTokenReadFromPumpSwapPool(t *testing.T) {
 	st := store.NewMemory()
 	s := New(r, b, st, model.Delays, time.Minute)
 	s.Accounts = accts
+	observed := t0.Add(2500 * time.Millisecond)
+	s.Wall = func() time.Time { return observed }
 	s.OnTrade(model.Trade{Mint: mint, BondingCurveKey: "CURVE", IsTarget: true, Pool: "pump", ReceivedAt: t0})
 	ctx := context.Background()
 	s.Tick(ctx, t0.Add(2*time.Second))
 	if len(pub) != 1 || pub[0].Pool != model.PoolPumpSwap || pub[0].VTokens != 500e6 || pub[0].VSol < 29.5 || pub[0].VSol > 29.7 {
 		t.Fatalf("published %+v", pub)
+	}
+	if !pub[0].ReceivedAt.Equal(observed) {
+		t.Fatalf("pool read stamped %v, want when it was observed", pub[0].ReceivedAt)
 	}
 	calls := r.calls
 	s.Tick(ctx, t0.Add(10*time.Second))

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"copytrade/internal/config"
 	"copytrade/internal/curve"
 	"copytrade/internal/model"
 	"copytrade/internal/price"
@@ -263,5 +264,133 @@ func TestCopiesOnPumpSwap(t *testing.T) {
 	ps, _ = st.ListSimPositions(ctx, store.SimFilter{})
 	if ps[0].Status != model.PosClosed || ps[0].ProceedsSol <= 0 {
 		t.Fatalf("sell on PumpSwap should close the copy: %+v", ps[0])
+	}
+}
+
+// sampled is an engine as cmd/simulator runs it in snapshot mode.
+func sampled(delays ...int) (*Engine, *store.Memory) {
+	st := store.NewMemory()
+	return New(Params{SizeUSD: 25, Delays: delays, Fees: curve.Fees{PumpPct: 1.25, NetworkSol: 0.0005}, Grace: 3 * time.Second,
+		Sampled: true, MinTargetSol: 0.05, StopLossPct: 40}, st, price.Fixed(150)), st
+}
+
+func read(vsol float64, at time.Duration) model.Trade {
+	return model.Trade{Signature: "snap:" + at.String(), Mint: "MINT", Side: "snapshot", Pool: "pump",
+		VSol: vsol, VTokens: 32 * 1_005_937_500 / vsol, ReceivedAt: t0.Add(at)}
+}
+
+func target(sig, side string, sol, tokens, newBal float64, at time.Duration) model.Trade {
+	t := read(32, at)
+	t.Signature, t.Trader, t.Side, t.IsTarget = sig, "W", side, true
+	t.SolAmount, t.TokenAmount, t.NewTokenBalance = sol, tokens, newBal
+	return t
+}
+
+func TestSampledFillsAtObservedPriceAndTime(t *testing.T) {
+	e, st := sampled(2, 10)
+	ctx := context.Background()
+	e.HandleTrade(ctx, target("b", model.SideBuy, 1, 30e6, 30e6, 0))
+	e.HandleTrade(ctx, read(40, 1900*time.Millisecond)) // a mark just before due is not a +2s price
+	if e.PendingCount() != 2 {
+		t.Fatal("filled from a price read before the due time")
+	}
+	e.HandleTrade(ctx, read(50, 2700*time.Millisecond))
+	e.HandleTrade(ctx, read(35, 2400*time.Millisecond)) // delivered out of order: must not replace the newer price
+	e.Tick(ctx, t0.Add(13*time.Second))                 // the +10s read never came
+	sims := must(st.SimTradesForTarget(ctx, "b"))
+	if len(sims) != 2 {
+		t.Fatalf("rows %+v", sims)
+	}
+	for _, x := range sims {
+		switch x.DelayS {
+		case 2:
+			if x.Skipped || !x.FillAt.Equal(t0.Add(2700*time.Millisecond)) || !near(x.SpotPrice, read(50, 0).Price()) {
+				t.Fatalf("+2s fill should use the read and its time: %+v", x)
+			}
+		case 10:
+			if !x.Skipped || x.SkipReason != "no price read in time" {
+				t.Fatalf("+10s must not fill at an old price: %+v", x)
+			}
+		}
+	}
+	if e.OpenCount() != 1 {
+		t.Fatalf("open %d, want only the +2s copy", e.OpenCount())
+	}
+}
+
+// A late-decoded trade can reach us after the read scheduled for it.
+func TestSampledReadArrivesBeforeTrade(t *testing.T) {
+	e, st := sampled(2)
+	ctx := context.Background()
+	e.HandleTrade(ctx, read(50, 3*time.Second))
+	e.HandleTrade(ctx, target("b", model.SideBuy, 1, 30e6, 30e6, 0))
+	x := must(st.SimTradesForTarget(ctx, "b"))
+	if len(x) != 1 || x[0].Skipped || !x[0].FillAt.Equal(t0.Add(3*time.Second)) || !near(x[0].SpotPrice, read(50, 0).Price()) {
+		t.Fatalf("%+v", x)
+	}
+}
+
+func TestSampledSellWaitsForPrice(t *testing.T) {
+	e, st := sampled(2)
+	ctx := context.Background()
+	e.HandleTrade(ctx, target("b", model.SideBuy, 1, 30e6, 30e6, 0))
+	e.HandleTrade(ctx, read(40, 2*time.Second))
+	// The exit check's sell repeats the last stored price; it is not a new read.
+	e.HandleTrade(ctx, target("exit-check:1", model.SideSell, 0, 0, 0, time.Minute))
+	e.Tick(ctx, t0.Add(80*time.Second))
+	if e.PendingCount() != 1 || e.OpenCount() != 1 {
+		t.Fatal("a sell with no price yet must wait")
+	}
+	e.HandleTrade(ctx, read(45, 90*time.Second)) // next mark
+	x := must(st.SimTradesForTarget(ctx, "exit-check:1"))
+	if e.OpenCount() != 0 || len(x) != 1 || !x[0].FillAt.Equal(t0.Add(90*time.Second)) || !near(x[0].SpotPrice, read(45, 0).Price()) {
+		t.Fatalf("sell should close at the next read: %+v", x)
+	}
+
+	// With no read at all it gives up, and the copy stays open.
+	e.HandleTrade(ctx, target("b2", model.SideBuy, 1, 30e6, 30e6, 10*time.Minute))
+	e.HandleTrade(ctx, read(40, 10*time.Minute+2*time.Second))
+	e.HandleTrade(ctx, target("s2", model.SideSell, 1, 30e6, 0, 11*time.Minute))
+	e.Tick(ctx, t0.Add(17*time.Minute))
+	x = must(st.SimTradesForTarget(ctx, "s2"))
+	if len(x) != 1 || !x[0].Skipped || x[0].SkipReason != "no price read in time" || e.OpenCount() != 1 {
+		t.Fatalf("%+v open %d", x, e.OpenCount())
+	}
+}
+
+func TestExecutorRules(t *testing.T) {
+	e, st := sampled(2)
+	ctx := context.Background()
+	e.HandleTrade(ctx, target("ping", model.SideBuy, 0.01, 1e6, 1e6, 0))
+	e.HandleTrade(ctx, read(32, 2*time.Second))
+	if x := must(st.SimTradesForTarget(ctx, "ping")); len(x) != 1 || x[0].SkipReason != "their buy was only 0.010 SOL (we copy 0.05 SOL+)" {
+		t.Fatalf("%+v", x)
+	}
+	e.HandleTrade(ctx, target("b", model.SideBuy, 0.05, 1e6, 1e6, 10*time.Second))
+	e.HandleTrade(ctx, read(32, 12*time.Second))
+	e.HandleTrade(ctx, read(28, 30*time.Second)) // -23%
+	if e.OpenCount() != 1 {
+		t.Fatal("stopped too early")
+	}
+	e.HandleTrade(ctx, read(22, 60*time.Second)) // -53%
+	ps := must(st.ListSimPositions(ctx, store.SimFilter{}))
+	if len(ps) != 1 || ps[0].Status != model.PosClosed || !ps[0].ClosedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("stop loss did not close the copy: %+v", ps)
+	}
+	if x := must(st.SimTradesForTarget(ctx, "stop:"+read(0, time.Minute).Signature)); len(x) != 1 || x[0].SkipReason != "stop loss" {
+		t.Fatalf("%+v", x)
+	}
+	e.HandleTrade(ctx, target("s", model.SideSell, 1, 1e6, 0, 2*time.Minute))
+	e.HandleTrade(ctx, read(22, 2*time.Minute+2*time.Second))
+	if x := must(st.SimTradesForTarget(ctx, "s")); len(x) != 1 || x[0].SkipReason != "no open position" {
+		t.Fatalf("%+v", x)
+	}
+}
+
+func TestFeesMatchPaperExecutor(t *testing.T) {
+	c := config.Config{PumpFeePct: 1.25, PumpSwapFeePct: 1.1, PumpPortalLocalFeePct: 0.5, BaseFeeSol: 0.000005,
+		ExecPriorityFee: 0.002, JitoTipSol: 0.001, PriorityFeeSol: 9}
+	if f := FeesFrom(c); f != (curve.Fees{PumpPct: 1.25, AMMPct: 1.1, BotPct: 0.5, NetworkSol: 0.000005 + 0.002 + 0.001}) {
+		t.Fatalf("%+v", f)
 	}
 }

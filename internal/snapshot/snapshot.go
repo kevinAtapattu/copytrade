@@ -1,10 +1,10 @@
 // Package snapshot is the cheap price source ("snapshot mode"). Instead of paying
 // for every trade on every token, it reads the token's bonding curve account over
-// RPC at exactly +2s/+10s/+60s after each tracked trade, and re-reads the curves of
+// RPC as soon as possible from +2s/+10s/+60s after each tracked trade, and re-reads the curves of
 // tokens tracked wallets hold every MarkEvery (for marks and stop-loss).
 //
 // Each read is published on the trades stream as a "snapshot" trade carrying the
-// curve's reserves, so the simulator and executor need no changes.
+// curve's reserves, stamped with when the read came back, not when it was due.
 //
 // Once a token graduates its curve is frozen, so (with Accounts set) it is read
 // from its PumpSwap pool instead: the pool account (for the virtual SOL reserve)
@@ -81,6 +81,9 @@ type Snapshotter struct {
 	// Accounts reads raw accounts for PumpSwap pools. nil = graduated tokens stay
 	// at their last curve state (replay).
 	Accounts AccountReader
+	// Wall stamps reads of the chain's current state. nil = stamp with the requested
+	// time, right only for a reader that answers for that moment (HistoryReader).
+	Wall func() time.Time
 
 	mu       sync.Mutex
 	quote    map[string]string // mint -> pool classification ("pump" or "nonsol")
@@ -96,9 +99,21 @@ type Snapshotter struct {
 }
 
 func New(r Reader, b bus.Bus, st store.Store, delays []int, markEvery time.Duration) *Snapshotter {
-	return &Snapshotter{Reader: r, Bus: b, Store: st, Delays: delays, MarkEvery: markEvery,
+	var wall func() time.Time
+	if _, live := r.(RPCReader); live {
+		wall = time.Now
+	}
+	return &Snapshotter{Reader: r, Bus: b, Store: st, Delays: delays, MarkEvery: markEvery, Wall: wall,
 		keys: map[string]string{}, watched: map[string]bool{}, quote: map[string]string{},
 		amm: map[string]bool{}, pools: map[string]poolInfo{}}
+}
+
+// stamp is when a read that just returned was true; due is when it was wanted.
+func (s *Snapshotter) stamp(due time.Time) time.Time {
+	if s.Wall == nil {
+		return due
+	}
+	return s.Wall().UTC()
 }
 
 // OnTrade schedules fill-time reads for each tracked trade on the bonding curve.
@@ -246,6 +261,7 @@ func (s *Snapshotter) Tick(ctx context.Context, now time.Time) {
 		if len(want) > 0 {
 			res, err = s.Reader.Read(ctx, keys, st)
 		}
+		at := s.stamp(st)
 		s.mu.Lock()
 		s.reads++
 		if err != nil {
@@ -274,7 +290,7 @@ func (s *Snapshotter) Tick(ctx context.Context, now time.Time) {
 				onPool = append(onPool, m)
 				continue
 			}
-			s.publish(ctx, m, keys[i], res[i].Account, st)
+			s.publish(ctx, m, keys[i], res[i].Account, at)
 		}
 		s.readPools(ctx, onPool, st)
 	}
@@ -292,7 +308,7 @@ type poolInfo struct {
 
 // readPools prices graduated tokens from their PumpSwap pools: pool account
 // (virtual SOL reserve, re-read every time) plus both vaults, in one batched call.
-func (s *Snapshotter) readPools(ctx context.Context, mints []string, at time.Time) {
+func (s *Snapshotter) readPools(ctx context.Context, mints []string, due time.Time) {
 	if len(mints) == 0 || s.Accounts == nil {
 		return
 	}
@@ -342,6 +358,7 @@ func (s *Snapshotter) readPools(ctx context.Context, mints []string, at time.Tim
 			addrs = append(addrs, it.info.addr, it.info.pool.BaseVault, it.info.pool.QuoteVault)
 		}
 		datas, err := s.Accounts.GetMultipleAccounts(ctx, addrs)
+		at := s.stamp(due)
 		s.count(err)
 		if err != nil {
 			slog.Warn("pumpswap pool read", "err", err)

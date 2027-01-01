@@ -49,6 +49,11 @@ func TestReplayHonorsSubscriptions(t *testing.T) {
 	var got []string
 	ticks := 0
 	r.AfterEach = func(time.Time) { ticks++ }
+	r.BeforeEach = func(time.Time) {
+		if len(got) != min(ticks, 2) {
+			t.Errorf("message %d was delivered before BeforeEach", ticks)
+		}
+	}
 	_ = r.Run(t.Context(), func(tr model.Trade) {
 		got = append(got, tr.Signature)
 		if tr.Trader == "W" {
