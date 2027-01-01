@@ -48,7 +48,8 @@ func traderHistory(ctx context.Context, st store.Store, fees curve.Fees, wallet 
 		if err != nil {
 			return h, err
 		}
-		if c != nil && c.Complete && !c.TransfersOnly && c.CoveredFrom != nil && !truncated && now.Sub(c.RunAt) <= scanMaxAge {
+		// A transfers-only scan counts too: every buy or sell moves a token of the wallet.
+		if c != nil && c.Complete && c.CoveredFrom != nil && !truncated && now.Sub(c.RunAt) <= scanMaxAge {
 			h.From = *c.CoveredFrom
 		}
 	}

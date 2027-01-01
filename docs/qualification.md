@@ -32,7 +32,7 @@ What the wallet made at its own size, from tracked trades plus the ones `walleth
 
 Stored next to it: `history_pnl_sol` (before fees), `history_days`, `history_wins` and `history_losses` (per coin per UTC day), `history_gaps` (sales with no known result), `history_partial`.
 
-**Partial** means no scan proves the whole window: none ran, the latest one had errors, stopped early, read token transfers only, started after the window did, or is over 7 days old.
+**Partial** means no scan proves the whole window: none ran, the latest one had errors, stopped early, started after the window did, or is over 7 days old. A scan of token transfers only counts as whole: on 2027-01-01, raw scans of six wallets (about 15,000 more transactions) found no trade it had missed.
 
 ## Gates
 Checked at every scorer run. "Start" begins the holdout, "live" is needed at promotion.

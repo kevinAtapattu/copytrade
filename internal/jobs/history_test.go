@@ -44,7 +44,7 @@ func flips(from, to int, out float64) (ts []model.Trade) {
 func TestTraderHistory(t *testing.T) {
 	ctx, now := context.Background(), t0.AddDate(0, 0, 20)
 	from := t0
-	cov := store.HistoryCoverage{RunAt: now.Add(-time.Hour), CoveredFrom: &from, Complete: true}
+	cov := store.HistoryCoverage{RunAt: now.Add(-time.Hour), CoveredFrom: &from, Complete: true, TransfersOnly: true}
 	st := scannedStore{newWallet(model.StatusBench), flips(0, 30, 1.5), &cov} // the last 10 days are still to come
 	for _, tr := range flips(0, 5, 1.5) {
 		st.InsertTargetTrade(ctx, tr) // tracked and scanned: counts once
@@ -62,7 +62,6 @@ func TestTraderHistory(t *testing.T) {
 	}
 	for name, c := range map[string]store.HistoryCoverage{
 		"errors":   {RunAt: cov.RunAt, CoveredFrom: &from},
-		"filtered": {RunAt: cov.RunAt, CoveredFrom: &from, Complete: true, TransfersOnly: true},
 		"old scan": {RunAt: now.AddDate(0, 0, -8), CoveredFrom: &from, Complete: true},
 	} {
 		st.cov = &c
