@@ -16,7 +16,7 @@ import { useWalletActions } from "../useWalletActions";
 import w from "../wallets.module.css";
 
 type Detail = {
-  wallet: Wallet; scores: Score[]; score_history: Record<string, Score[]>; equity: Record<string, Point[]>;
+  wallet: Wallet; quiet?: boolean; scores: Score[]; score_history: Record<string, Score[]>; equity: Record<string, Point[]>;
   trades: (Trade & { price: number; sims: Record<string, SimTrade> })[]; positions: SimPosition[]; rotations: Rotation[] | null;
   compare: CompareRow[] | null; compare_summary: CompareSummary; priced_in?: PricedIn;
 };
@@ -138,7 +138,7 @@ export default function WalletDetail() {
       {data && status !== "dropped" && (
         <section className={`${p.section} ${w.ready}`}>
           <h3>{status === "live" ? "Does it still deserve to be live?" : "Is it ready to go live?"}</h3>
-          <Checks s14={s(2, 14)} s30={s(2, 30)} />
+          <Checks s14={s(2, 14)} s30={s(2, 30)} quiet={data?.quiet} />
         </section>
       )}
 
@@ -229,7 +229,7 @@ export default function WalletDetail() {
       )}
 
       {ask === "live" && (
-        <MakeLive name={name} s14={s(2, 14)} s30={s(2, 30)} stale={stale} onConfirm={() => setStatus(address, name, "live")} onClose={() => setAsk(null)} />
+        <MakeLive name={name} s14={s(2, 14)} s30={s(2, 30)} quiet={data?.quiet} stale={stale} onConfirm={() => setStatus(address, name, "live")} onClose={() => setAsk(null)} />
       )}
       {ask === "remove" && (
         <Confirm title={`Stop tracking ${name}?`} action="Remove" danger onConfirm={() => remove(address, name)} onClose={() => setAsk(null)}>

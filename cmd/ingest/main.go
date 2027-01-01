@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,11 +49,7 @@ func main() {
 		// Wallets other bots spam stay tracked on the quiet feed, remembered across restarts.
 		h.Quotes = quotes
 		h.WalletDailyMB = a.Cfg.HeliusWalletDailyMB
-		if v, ok, _ := a.Store.GetSetting(a.Ctx, source.KeyQuietWallets); ok {
-			var ws []string
-			_ = json.Unmarshal([]byte(v), &ws)
-			h.SetQuiet(ws)
-		}
+		h.SetQuiet(slices.Collect(maps.Keys(source.QuietWallets(a.Ctx, a.Store))))
 		h.OnNoisy = func(w string, mb float64) {
 			ctx, cancel := context.WithTimeout(a.Ctx, 10*time.Second)
 			defer cancel()

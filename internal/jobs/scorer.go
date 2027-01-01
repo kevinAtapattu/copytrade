@@ -14,6 +14,7 @@ import (
 	"copytrade/internal/rotation"
 	"copytrade/internal/score"
 	"copytrade/internal/sim"
+	"copytrade/internal/source"
 	"copytrade/internal/store"
 )
 
@@ -36,6 +37,7 @@ func ScoreAndRotate(ctx context.Context, st store.Store, b bus.Bus, c config.Con
 		return scores, nil, err
 	}
 	rules, ix := rotation.FromConfig(c), rotation.Index(scores)
+	rules.Quiet = source.QuietWallets(ctx, st)
 	holds, err := advanceHoldouts(ctx, &sc, c, rules, wallets, ix, now)
 	if err != nil {
 		return scores, nil, err

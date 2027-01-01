@@ -80,6 +80,7 @@ Checked at every scorer run. "Start" begins the holdout, "live" is needed at pro
 | Stale open copies in 14d | at most 10% of copies | same |
 | Trader's own 30d `history_score` | above -2, ignored if partial | same |
 | No drift (below) | yes | yes |
+| On the full live feed: the quiet feed misses trades of wallets bots flood | | yes |
 | Holdout passed | | yes |
 
 Free live slots go to the highest 30d low estimate, not the highest score.

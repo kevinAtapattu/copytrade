@@ -472,14 +472,7 @@ func (s *Server) wallets(w http.ResponseWriter, r *http.Request) {
 	for _, p := range open {
 		openBy[p.Wallet]++
 	}
-	quiet := map[string]bool{}
-	if v, ok, _ := s.Store.GetSetting(ctx, source.KeyQuietWallets); ok {
-		var qs []string
-		_ = json.Unmarshal([]byte(v), &qs)
-		for _, q := range qs {
-			quiet[q] = true
-		}
-	}
+	quiet := source.QuietWallets(ctx, s.Store)
 	rows := map[string]*walletRow{}
 	var out []*walletRow
 	for _, wl := range ws {
@@ -698,7 +691,7 @@ func (s *Server) walletDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cmpRows, cmpSum := compare.Build(cmpTrades, ps, toks, fees, now)
-	writeJSON(w, 200, map[string]any{"wallet": wl, "scores": mine, "score_history": history, "equity": curves,
+	writeJSON(w, 200, map[string]any{"wallet": wl, "quiet": source.QuietWallets(ctx, s.Store)[addr], "scores": mine, "score_history": history, "equity": curves,
 		"trades": rows, "positions": ps, "rotations": myRots, "compare": cmpRows, "compare_summary": cmpSum,
 		"priced_in": s.pricedIn(ctx, append(trades, cmpTrades...), mints)})
 }

@@ -136,6 +136,18 @@ func TestDecideNeedsHoldoutAndHeedsDrift(t *testing.T) {
 	}
 }
 
+func TestQuietWalletsAreNotPromoted(t *testing.T) {
+	ws, ix := []model.Wallet{wallet("B", model.StatusBench)}, Index(good("B", 9))
+	r := rules
+	if ch := r.Decide(ws, ix, passed("B"), now); len(ch) != 1 {
+		t.Fatalf("want a promotion: %+v", ch)
+	}
+	r.Quiet = map[string]bool{"B": true}
+	if ch := r.Decide(ws, ix, passed("B"), now); len(ch) != 0 {
+		t.Fatalf("promoted though we miss its trades: %+v", ch)
+	}
+}
+
 // passed gives wallets a passed holdout.
 func passed(ws ...string) map[string]Holdout {
 	out := map[string]Holdout{}

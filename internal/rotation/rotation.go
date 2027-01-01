@@ -32,6 +32,8 @@ type Rules struct {
 	Cooldown time.Duration
 	// Keep holds wallets on the bench for watching: Prune never drops them.
 	Keep map[string]bool
+	// Quiet wallets are never promoted: our feed misses some of their trades.
+	Quiet map[string]bool
 }
 
 // Change is one decided status change.
@@ -143,7 +145,7 @@ func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, holds map[string]Ho
 			if strings.HasPrefix(w.Reason, "demoted:") && now.Sub(w.StatusAt) < r.Cooldown {
 				continue
 			}
-			if holds[w.Address].Passed() && r.PromoteBlock(s14, s30) == "" {
+			if !r.Quiet[w.Address] && holds[w.Address].Passed() && r.PromoteBlock(s14, s30) == "" {
 				cands = append(cands, cand{w, s30.LowerROI, s14})
 			}
 		}

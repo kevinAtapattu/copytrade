@@ -197,6 +197,24 @@ func (h *Helius) isPaused() bool {
 // KeyQuietWallets is the setting that remembers quiet-feed wallets (JSON list).
 const KeyQuietWallets = "helius_quiet_wallets"
 
+// QuietWallets are the wallets on the quiet feed, which misses some of their trades when
+// bots flood the address. An unreadable setting counts as none.
+func QuietWallets(ctx context.Context, st interface {
+	GetSetting(ctx context.Context, key string) (string, bool, error)
+}) map[string]bool {
+	quiet := map[string]bool{}
+	v, ok, err := st.GetSetting(ctx, KeyQuietWallets)
+	if err != nil || !ok {
+		return quiet
+	}
+	var ws []string
+	_ = json.Unmarshal([]byte(v), &ws)
+	for _, w := range ws {
+		quiet[w] = true
+	}
+	return quiet
+}
+
 var errOverCap = errors.New("helius daily data cap reached")
 
 func (h *Helius) Run(ctx context.Context, handle Handler) error {

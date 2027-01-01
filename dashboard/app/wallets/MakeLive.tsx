@@ -7,7 +7,7 @@ import s from "./wallets.module.css";
 
 // Checks are the auto-promotion rules (internal/rotation) we can see from stored scores,
 // at their default settings and +2s.
-export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
+export function Checks({ s14, s30, quiet }: { s14?: Score; s30?: Score; quiet?: boolean }) {
   const e14 = evidence(s14), e30 = evidence(s30), copy = scoreParts(s14)?.copy;
   // undefined: not recorded, so neither passed nor failed.
   const checks: [ok: boolean | undefined, text: string][] = [
@@ -22,6 +22,7 @@ export function Checks({ s14, s30 }: { s14?: Score; s30?: Score }) {
     [copy === undefined ? undefined : copy > 0, copy === undefined ? "Score from our copies" : `Score from our copies ${num(copy)}, needs to be above 0`],
     [s14 && s14.max_drawdown < 0.25, s14 ? `${pct(s14.max_drawdown, 0)} worst drop, needs under 25%` : "Worst drop"],
     [e14 && s14 && e14.stale <= 0.1 * s14.positions, e14 ? `${e14.stale} of ${s14?.positions} copies have an old price, needs 10% or less` : "Copies with an old price"],
+    [!quiet, quiet ? "We miss some of its trades: bots flood its address" : "We get its trades on the full live feed"],
   ];
   const met = checks.filter(([ok]) => ok).length, unknown = checks.filter(([ok]) => ok === undefined).length;
   return (
@@ -46,15 +47,15 @@ type Exec = { mode: string; kill_switch: boolean; size_usd: number };
 
 // MakeLive asks before the auto-trader starts copying a wallet, with its record and
 // whether real money would move. Nothing can be confirmed until both are fresh.
-export function MakeLive({ name, s14, s30, stale, onConfirm, onClose }: {
-  name: string; s14?: Score; s30?: Score; stale: boolean; onConfirm: () => void; onClose: () => void;
+export function MakeLive({ name, s14, s30, quiet, stale, onConfirm, onClose }: {
+  name: string; s14?: Score; s30?: Score; quiet?: boolean; stale: boolean; onConfirm: () => void; onClose: () => void;
 }) {
   const { data, error, updatedAt } = useApi<Exec>("executor?limit=1", 5000);
   const execStale = useStale(updatedAt, error, 20000);
   const real = data?.mode === "live";
   return (
     <Confirm title={`Make ${name} live?`} action="Make live" danger={real} disabled={!data || execStale || stale} onConfirm={onConfirm} onClose={onClose}>
-      <Checks s14={s14} s30={s30} />
+      <Checks s14={s14} s30={s30} quiet={quiet} />
       <Facts rows={[
         ["Trades with", !data ? "Checking..." : real ? <span key="m" className="neg">Real money</span> : "Paper only"],
         ["Per trade", usd(data?.size_usd)],

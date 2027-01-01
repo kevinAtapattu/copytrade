@@ -199,7 +199,7 @@ export default function WalletsPage() {
       </details>
       {ask?.what === "live" && (() => {
         const r = data?.find((x) => x.address === ask.row.address) ?? ask.row;
-        return <MakeLive name={nameOf(r)} s14={r.scores?.["2"]?.["14"]} s30={r.scores?.["2"]?.["30"]} stale={stale}
+        return <MakeLive name={nameOf(r)} s14={r.scores?.["2"]?.["14"]} s30={r.scores?.["2"]?.["30"]} quiet={r.quiet} stale={stale}
           onConfirm={() => setStatus(r.address, nameOf(r), "live")} onClose={() => setAsk(null)} />;
       })()}
       {ask?.what === "remove" && (
