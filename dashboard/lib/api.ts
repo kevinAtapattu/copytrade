@@ -12,6 +12,14 @@ export type Score = {
   copy_score?: number; history_score?: number;
   history_pnl_sol?: number; history_days?: number; history_wins?: number; history_losses?: number;
   history_gaps?: number; history_partial?: boolean;
+  copy_only?: CopyOnly; // on one row per wallet, find it with copyOnly()
+};
+// What copying this wallet and nobody else would have made us: an estimate from replaying their trades.
+export type CopyOnly = {
+  verdict: "promising" | "fading" | "lucky" | "loses" | "cant_follow" | "thin";
+  size_usd: number; delay_s: number; days: number; partial: boolean;
+  pnl_usd: number; pnl_ex_best_usd: number; late_usd: number; roi: number; copies: number; coins: number; left_out: number;
+  hold_s: number; fast_share: number; launch_share: number; premium: number;
 };
 export type Wallet = {
   address: string; label: string; status: "live" | "bench" | "paused" | "dropped"; source: string; reason: string;

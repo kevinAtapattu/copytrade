@@ -7,13 +7,24 @@
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 
 .under { display: block; font-size: 12px; color: var(--text-muted); }
-.phone { display: none; }
-.tally { max-width: 640px; margin-bottom: 20px; }
+.main { font-size: 15px; font-weight: 600; }
+.nobreak { white-space: nowrap; }
+.best { margin: 0 0 24px; max-width: 72ch; }
+.best h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.25; font-weight: 600; text-wrap: balance; }
+.best p { margin: 0 0 4px; }
+.best ol { margin: 0 0 12px; padding: 0; list-style: none; }
+.best li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 8px 0; font-variant-numeric: tabular-nums; }
+.best li + li { border-top: 1px solid var(--grid); }
 .heroes { display: flex; flex-wrap: wrap; gap: 0 56px; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-top: 16px; }
 
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .top button { min-height: 44px; }
+.title { margin: 0; font-size: 17px; font-weight: 600; }
+.verdict { max-width: 44ch; margin-top: 8px; color: var(--text-secondary); }
+.verdict b { font-weight: 600; color: var(--text-primary); }
+.assume { margin: 0 0 16px; max-width: 72ch; color: var(--text-secondary); }
+.after { margin-top: 12px; }
 .label { color: var(--text-secondary); }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; align-items: center; }
 .ready p { margin: 0 0 12px; color: var(--text-secondary); }
@@ -24,9 +35,8 @@ button.remove { margin: 0 0 16px; color: var(--critical); }
   .head { flex-direction: column; align-items: stretch; }
   .buttons > * { flex: 1; }
   .top > :last-child { margin-bottom: 20px; }
-  .phone { display: block; }
-  .tally { gap: 16px; }
   .list :is(td, th) { white-space: normal; }
+  .list .nobreak { display: block; }
   .list :is(td, th):nth-child(n + 3) { padding-left: 0; }
   .list td :is(:global(.pos), :global(.neg)) { white-space: nowrap; }
   .split, .pair { grid-template-columns: minmax(0, 1fr); gap: 16px; }

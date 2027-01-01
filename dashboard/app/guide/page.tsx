@@ -15,7 +15,7 @@ const steps: { title: string; body: React.ReactNode; href: string; cta: string }
   },
   {
     title: "Rank them",
-    body: <>The Wallets page ranks everyone by what copying them would have made us. A good wallet stays profitable for 2+ weeks and doesn't rely on one lucky trade.</>,
+    body: <>The Wallets page ranks everyone by what you would have made copying only them for 30 days, without their best coin. A good wallet stays profitable for 2+ weeks and doesn't rely on one lucky trade.</>,
     href: "/wallets", cta: "See the ranking",
   },
   {
@@ -26,7 +26,7 @@ const steps: { title: string; body: React.ReactNode; href: string; cta: string }
 ];
 
 const order: (keyof typeof GLOSSARY)[] = [
-  "paper", "live", "delay", "watching", "liveWallet", "score", "provisional", "history", "simPnl", "exBest", "themVsUs", "winRate",
+  "paper", "live", "delay", "watching", "liveWallet", "copyOnly", "score", "provisional", "history", "simPnl", "exBest", "themVsUs", "winRate",
   "drawdown", "hold", "open", "closed", "slippage", "nonsol", "graduated", "discovery", "killSwitch", "lowData",
 ];
 

@@ -1,6 +1,6 @@
-export const usd = (n: number | undefined | null, sign = false) => {
+export const usd = (n: number | undefined | null, sign = false, digits = 2) => {
   if (n == null || Number.isNaN(n)) return "-";
-  const s = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const s = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
   return `${n < 0 ? "-" : sign && n > 0 ? "+" : ""}$${s}`;
 };
 export const pct = (n: number | undefined | null, digits = 1) =>

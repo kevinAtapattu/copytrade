@@ -21,16 +21,20 @@ export const GLOSSARY = {
     term: "Live wallet",
     def: "A wallet the auto-trader copies. Only wallets that stay profitable on paper for 2+ weeks should get here.",
   },
+  copyOnly: {
+    term: "If you copied only them",
+    def: "An estimate for the last 30 days: the same small buy on every coin they bought, sold when they sold. We buy a little late and pay more, sell 3% worse, pay all fees, and count unsold coins as worthless. It never makes a wallet go live.",
+  },
   score: {
     term: "Score",
-    def: "How good a wallet looks now, from its own past trades and our paper copies of it. Higher is better. A high score alone does not qualify a wallet to go live.",
+    def: "How good a wallet looks now, from our paper copies of it and its own past trades. Its own profit only counts if copying it would have paid. Higher is better. A high score alone does not qualify a wallet to go live.",
   },
   provisional: {
     term: "Provisional score",
     def: "A score still missing something: enough past trades, a complete history, or at least 3 paper copies. Expect it to move.",
   },
   history: {
-    term: "Their past trades",
+    term: "They made",
     def: "What the wallet made on its own closed trades, in SOL before fees. Each coin counts as one win or loss per day. Not what copying it would have made. Partial means some trades are missing.",
   },
   simPnl: {

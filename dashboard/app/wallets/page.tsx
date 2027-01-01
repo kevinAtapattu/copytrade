@@ -2,12 +2,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Confirm, Freshness, Notice, useStale } from "@/app/executor/parts";
-import { Col, Seg, Stat, Table } from "@/components/ui";
+import { Col, Seg, Table } from "@/components/ui";
 import { CompareSummary, Score, Wallet, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, short, spct, ssol, usd } from "@/lib/format";
 import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
 import { MakeLive } from "./MakeLive";
-import { LAST, PROOF_COPIES, missing, noHistory, scoreParts, tally } from "./score";
+import { LAST, PROOF_COPIES, VERDICT, copyOnly, copyRank, copyTone, missing, noHistory, scoreParts, verdictCounts, verdictWhy } from "./score";
 import { useWalletActions } from "./useWalletActions";
 import s from "./wallets.module.css";
 
@@ -15,8 +15,8 @@ type Row = Wallet & { scores: Record<string, Record<string, Score>>; open_positi
 
 export default function WalletsPage() {
   const [delay, setDelay] = useState(2);
-  const [rankBy, setRankBy] = useState<"score" | "total" | "best" | "active">("score");
-  const [win, setWin] = useState(14);
+  const [rankBy, setRankBy] = useState<"copy" | "score" | "total" | "best" | "active">("copy");
+  const [win, setWin] = useState(30);
   const [showDropped, setShowDropped] = useState(false);
   const [more, setMore] = useState(false);
   const { data, error, updatedAt, reload, loading } = useApi<Row[]>(`wallets${showDropped ? "?dropped=1" : ""}`);
@@ -29,10 +29,12 @@ export default function WalletsPage() {
 
   const sc = (r: Row) => r.scores?.[String(delay)]?.[String(win)];
   const parts = (r: Row) => scoreParts(sc(r));
-  // Ranking: "score" = their past trades and our copies combined, "best" = our avg return per copied token at the selected delay (quality),
+  const only = (r: Row) => copyOnly(Object.values(r.scores ?? {}).map((w) => w["30"]));
+  // Ranking: "copy" = what copying only them would have made us. "score" = their past trades and our copies combined, "best" = our avg return per copied token at the selected delay (quality),
   // "active" = their trades in the last 24h, "total" = our total paper PnL (quality x activity).
   const rankVal = (r: Row): number => {
     const d = String(delay), c = r.compare;
+    if (rankBy === "copy") return copyRank(only(r));
     if (rankBy === "score") return parts(r)?.total ?? LAST;
     if (rankBy === "active") return r.trades_24h ?? 0;
     if (!c?.copied?.[d]) return -1e9; // no copies yet: bottom
@@ -46,8 +48,18 @@ export default function WalletsPage() {
         {r.label ? <b>{r.label}</b> : <span className="mono">{short(r.address)}</span>}
       </Link>
       {r.quiet && <span className="hide-sm"> <span className="badge" title={help("lowData")}>low-data</span></span>}
-      {!more && <span className={`${s.under} ${s.phone}`}>{(() => { const t = parts(r)?.total; return t === undefined ? "No score yet" : `Score ${num(t)}`; })()}</span>}
     </>) },
+    { key: "only", label: "If you copied only them", help: help("copyOnly"), num: true, sort: (r) => copyRank(only(r)),
+      render: (r) => {
+        const c = only(r);
+        if (!c) return <span className="muted">Not estimated yet</span>;
+        return <>
+          {c.copies > 0 && <b className={`${s.main} ${copyTone(c)}`}>{usd(c.pnl_usd, true, 0)}</b>}
+          <span className={c.verdict === "promising" ? `${s.under} pos` : s.under} title={verdictWhy(c)}>
+            {VERDICT[c.verdict]}{c.verdict === "lucky" && <>, <span className={s.nobreak}>{usd(c.pnl_ex_best_usd, true, 0)} without it</span></>}{c.days < 29.5 && <>, <span className={s.nobreak}>{num(c.days, 0)} days only</span></>}
+          </span>
+        </>;
+      } },
     { key: "score", label: "Score", help: `${help("score")} ${help("provisional")}`, num: true, sort: (r) => parts(r)?.total ?? LAST,
       render: (r) => {
         const h = parts(r);
@@ -109,13 +121,15 @@ export default function WalletsPage() {
   ];
   // Core columns first; the rest behind "More columns" so a new trader isn't buried.
   // Status lives in the section headings (Live / Watching); it's a column only under More columns.
-  const core = new Set(["rank", "wallet", "tot", "vs", "t24", "score", "hist", "act"]);
-  // Phones keep what they made next to what our copies made. Live wallets swap the first for Stop live;
+  const core = new Set(["rank", "wallet", "only", "hist", "tot", "t24", "act"]);
+  // Phones keep the estimate next to what they made. Live wallets swap the second for Stop live;
   // the wallet's page has the rest.
   const shown = (phone: string[]) => more ? cols : cols.filter((c) => core.has(c.key)).map((c) => ({ ...c, hideSm: !phone.includes(c.key) }));
   const live = ranked((data ?? []).filter((r) => r.status === "live"));
   const rest = ranked((data ?? []).filter((r) => r.status !== "live"));
-  const sum = tally(rest.map(sc));
+  const all = (data ?? []).filter((r) => r.status !== "dropped");
+  const best = all.filter((r) => only(r)?.verdict === "promising").sort((a, b) => copyRank(only(b)) - copyRank(only(a))).slice(0, 3);
+  const size = all.map(only).find(Boolean)?.size_usd;
   const rankOf = new Map<string, number>();
   [live, rest].forEach((list) => list.forEach((r, i) => rankOf.set(r.address, i + 1)));
   return (
@@ -123,14 +137,29 @@ export default function WalletsPage() {
       <div className="page-head">
         <div>
           <h2>Wallets</h2>
-          <div className="sub">{rankBy === "score" ? "Ranked by current score: their own past trades plus our paper copies. Wallets without enough data come last."
+          <div className="sub">{rankBy === "copy" ? "Ranked by what you would have made copying only that trader for 30 days, leaving out their best coin. Promising ones come first."
+            : rankBy === "score" ? "Ranked by current score: our paper copies plus their own past trades. Wallets without enough data come last."
             : rankBy === "active" ? "Ranked by their trades in the last 24 hours."
             : `Ranked by what copying each one would have made us, ${delay}s late, after fees.`} Hover a column name for what it means.</div>
         </div>
       </div>
+      {size !== undefined && <section className={s.best} aria-label="Best to copy">
+        {best.length ? <>
+          <h3>Best to copy right now</h3>
+          <ol>{best.map((r) => { const c = only(r)!; return (
+            <li key={r.address}>
+              <Link href={`/wallets/${r.address}`}><b>{nameOf(r)}</b></Link>
+              <b className="pos">{usd(c.pnl_usd, true, 0)}</b>
+              <span className="sub">{usd(c.pnl_ex_best_usd, true, 0)} without the best coin, {c.copies} copies</span>
+            </li>); })}</ol>
+        </> : <h3>Nobody is worth copying right now</h3>}
+        <p>{best.length ? "Everyone else: " : `Of ${all.length} traders, `}{verdictCounts(all.map(only))}.</p>
+        <p className="sub">Estimates at {usd(size, false, 0)} a coin, with our delay and all fees. Going live still needs proof from paper copies.</p>
+      </section>}
       <div className="toolbar">
         <label className="field"><span>Rank by</span>
           <Seg value={rankBy} onChange={setRankBy} options={[
+            { v: "copy", label: "Copying them", title: help("copyOnly") },
             { v: "score", label: "Score", title: help("score") },
             { v: "total", label: "Most profit", title: "Our total paper profit copying them" },
             { v: "best", label: "Best per trade", title: "Our average return per token copied" },
@@ -150,16 +179,12 @@ export default function WalletsPage() {
       {done && <Notice onDismiss={clearDone}>{done}</Notice>}
       <div className="card" style={{ marginBottom: 14 }}>
         <h3><span className="term" title={help("liveWallet")}>Live</span> ({live.length})</h3>
-        <Table rows={live} cols={shown(["wallet", "tot", "act"])} rowKey={(r) => r.address} loading={loading}
+        <Table rows={live} cols={shown(["wallet", "only", "act"])} rowKey={(r) => r.address} loading={loading}
           empty="No live wallets yet. Make a wallet live once it has stayed profitable on paper for 2+ weeks." />
       </div>
       <div className="card" style={{ marginBottom: 14 }}>
         <h3><span className="term" title={help("watching")}>Watching</span> ({rest.length})</h3>
-        {rest.length > 0 && <div className={`grid stats ${s.tally}`}>
-          <Stat label="Making money themselves" value={`${sum.winning} of ${sum.known}`} hint={`their own trades, last ${win} days, not our profit`} />
-          <Stat label="Proven by our paper copies" value={`${sum.proven} of ${rest.length}`} hint={`in profit over ${PROOF_COPIES}+ closed copies, ${sum.copied} copied lately`} />
-        </div>}
-        <div className={more ? "" : s.list}><Table rows={rest} cols={shown(["wallet", "hist", "tot"])} rowKey={(r) => r.address} loading={loading} empty="No wallets yet. Add one below, or let Discovery find some." /></div>
+        <div className={more ? "" : s.list}><Table rows={rest} cols={shown(["wallet", "only", "hist"])} rowKey={(r) => r.address} loading={loading} empty="No wallets yet. Add one below, or let Discovery find some." /></div>
       </div>
       <details className="card">
         <summary>Add a wallet to watch</summary>

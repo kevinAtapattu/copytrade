@@ -11,7 +11,7 @@ import { CompareRow, CompareSummary, Point, Rotation, Score, SimPosition, SimTra
 import { ago, dur, num, pct, pnlClass, price, short, spct, ssol, time, usd } from "@/lib/format";
 import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
 import { Checks, MakeLive } from "../MakeLive";
-import { missing, noHistory, scoreParts } from "../score";
+import { VERDICT, copyOnly, copyTone, missing, noHistory, scoreParts, verdictWhy } from "../score";
 import { useWalletActions } from "../useWalletActions";
 import w from "../wallets.module.css";
 
@@ -35,7 +35,8 @@ export default function WalletDetail() {
   const name = data?.wallet.label || short(address);
   const status = data?.wallet.status;
   const working = busy.includes(address);
-  const now = s(delay, 14), ev = evidence(now), h = scoreParts(now);
+  const now = s(delay, 14), ev = evidence(now), h = scoreParts(now), month = scoreParts(s(delay, 30));
+  const only = copyOnly(data?.scores ?? []);
   const cs = data?.compare_summary, k = String(delay), copied = cs?.copied?.[k] ?? 0;
 
   return (
@@ -60,18 +61,42 @@ export default function WalletDetail() {
 
       <div className={w.top}>
         <div className={w.heroes}>
-          <Hero label="Our paper copies made, last 14 days" value={now && !now.positions ? <span className="muted">No copies</span> : <span className={pnlClass(now?.pnl_usd)}>{usd(now?.pnl_usd, true)}</span>}>
+          <Hero label={`If you copied only them, last ${only ? num(only.days, 0) : 30} days`} value={!data ? "-" : !only?.copies ? <span className="muted">{only ? "No copies" : "Not estimated"}</span> : <span className={copyTone(only)}>{usd(only.pnl_usd, true, 0)}</span>}>
+            {only && <div className={w.verdict}><b>{VERDICT[only.verdict]}.</b> {verdictWhy(only)}</div>}
             {!stale && !error && <Freshness {...{ updatedAt, error, stale, reload }} />}
           </Hero>
-          {!!h?.days && <Hero label="They made, last 14 days" value={<span className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span>}>
+          {!!month?.days && <Hero label="They made, last 30 days" value={<span className={pnlClass(month.pnlSol)}>{ssol(month.pnlSol)}</span>}>
             <div className="sub">Their own money, before fees. Not our profit. <Link href={`/history?wallet=${address}`} className="link">See each day</Link></div>
           </Hero>}
         </div>
+      </div>
+      {!!only?.copies && <section className={p.section} aria-label="How the estimate adds up">
+        <p className={w.assume}>An estimate, not a result: {usd(only.size_usd, false, 0)} on every coin they bought, at a price {pct(only.premium, 0)} worse than theirs because we are {only.delay_s}s late, sold 3% worse when they sold, after all fees. Coins they never sold count as worthless.</p>
+        <div className={w.pair}>
+          <Facts rows={[
+            ["Without the best coin", <span key="b" className={pnlClass(only.pnl_ex_best_usd)}>{usd(only.pnl_ex_best_usd, true, 0)}</span>],
+            [`In the last ${num(only.days / 2, 0)} days`, <span key="l" className={pnlClass(only.late_usd)}>{usd(only.late_usd, true, 0)}</span>],
+            ["Average per copy", <span key="r" className={pnlClass(only.roi)}>{spct(only.roi, 1)}</span>],
+            ["Coins copied", only.coins],
+          ]} />
+          <Facts rows={[
+            ["They usually hold for", only.hold_s ? dur(only.hold_s) : "-"],
+            ["Sold within a minute", pct(only.fast_share, 0)],
+            ["First buyer of the coin", pct(only.launch_share, 0)],
+            ["Coins left out", only.left_out],
+          ]} />
+        </div>
+        <div className={`sub ${w.after}`}>{only.partial && "No full scan of this wallet, so some trades may be missing. "}Left out: coins priced in another token, or bought before our record starts.</div>
+      </section>}
+      <div className={w.top}>
+        <h3 className={w.title}>Our paper copies</h3>
         <Seg value={delay} onChange={setDelay} options={DELAYS.map((d) => ({ v: d, label: `+${d}s`, title: help("delay") }))} />
       </div>
+      {data && !rows.length && !now?.positions && <p className="sub">No paper copies yet.</p>}
       {(!data || rows.length > 0 || !!now?.positions) && <section className={p.section} aria-label="Our result">
         <div className={w.split}>
           <Facts rows={[
+            ["Made in 14 days", <span key="m" className={pnlClass(now?.pnl_usd)}>{usd(now?.pnl_usd, true)}</span>],
             ["Without best trade", <span key="x" className={pnlClass(now?.pnl_ex_best_usd)}>{usd(now?.pnl_ex_best_usd, true)}</span>],
             ["Without best day", ev ? <span key="d" className={pnlClass(ev.exBestDay)}>{usd(ev.exBestDay, true)}</span> : "Unknown"],
             ["Copies that won", now?.closed ? `${pct(now.win_rate, 0)} of ${now.closed} closed` : "None closed yet"],
@@ -91,11 +116,11 @@ export default function WalletDetail() {
           <h3><Term help={help("score")}>Current score</Term>: {h?.total === undefined ? "not enough data" : <span className={pnlClass(h.total)}>{num(h.total)}</span>}</h3>
           <div className="sub">
             {h?.provisional && <><b>Provisional:</b> {missing(h).join(", ")}. </>}
-            Uses their own past trades and our paper copies at +{delay}s, 14-day window.
+            Uses our paper copies and their own past trades at +{delay}s, 14-day window.
           </div>
           <div className={w.pair}>
             <Facts rows={[
-              ["Score from their past trades", h?.history === undefined ? "Not enough history" : num(h.history)],
+              ["Score from their past trades", h?.history === undefined ? "Not counted" : num(h.history)],
               ["Their profit, before fees", h?.days ? <span key="p" className={pnlClass(h.pnlSol)}>{ssol(h.pnlSol)}</span> : noHistory(h)],
               ["Won and lost, per coin per day", h?.days ? `${h.wins} won, ${h.losses} lost` : "-"],
               ["Days with results", h?.days || "-"],
