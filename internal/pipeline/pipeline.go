@@ -102,7 +102,7 @@ func Run(ctx context.Context, c config.Config, st store.Store, src *source.Repla
 		if _, _, err := jobs.ScoreAndRotate(ctx, st, b, c, now); err != nil && runErr == nil {
 			runErr = err
 		}
-		if _, err := jobs.Discover(ctx, st, b, c, now, hist); err != nil && runErr == nil {
+		if _, err := jobs.Discover(ctx, st, b, c, now, hist, nil); err != nil && runErr == nil {
 			runErr = err
 		}
 		if err := in.ReloadWallets(ctx); err != nil && runErr == nil {

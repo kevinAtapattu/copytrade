@@ -75,6 +75,7 @@ type Config struct {
 	DiscoveryMaxPages    int
 	DiscoveryMaxTx       int
 	DiscoveryRPCDailyMax int64
+	ScreenDailyCredits   int // Helius credits for screening new wallets
 	// Leaderboard: keep WatchTarget wallets watched by adding traders from a public
 	// leaderboard page every LeaderboardEvery. "" URL turns it off.
 	LeaderboardURL          string
@@ -175,6 +176,7 @@ func Load() Config {
 		DiscoveryMaxPages:       integer("DISCOVERY_MAX_PAGES", 15),
 		DiscoveryMaxTx:          integer("DISCOVERY_MAX_TX", 400),
 		DiscoveryRPCDailyMax:    int64(integer("DISCOVERY_RPC_DAILY_MAX", 5000)),
+		ScreenDailyCredits:      integer("SCREEN_DAILY_CREDITS", 3000),
 		LeaderboardURL:          str("LEADERBOARD_URL", "https://kolscan.io/leaderboard"),
 		LeaderboardEvery:        dur("LEADERBOARD_EVERY", 3*time.Hour),
 		WatchTarget:             integer("WATCH_TARGET", 50),

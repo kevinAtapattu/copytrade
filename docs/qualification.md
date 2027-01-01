@@ -7,6 +7,7 @@ The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 ## Joining the bench
 - **Discovery:** early-buyer hits on `DISCOVERY_MIN_HITS` (2) different 5x tokens. Only hits found in the last 30 days count.
 - **Leaderboard:** ranked by the low end of the 95% range for the true win rate (Wilson), then profit. 16-0 ranks below 555-76.
+- **Screened first:** both kinds must pass the estimate below ("If you copied only them") before they join: Promising, on at least 14 days read from the chain. Costs up to 400 Helius credits a wallet and `SCREEN_DAILY_CREDITS` (3000) a day. A wallet turned away is remembered in the `screened_wallets` setting and asked again after `RETRY_DROPPED_AFTER`. Wallets added by hand skip it. Code: `internal/jobs/gate.go`, `internal/screen`.
 - **Full bench:** the lowest 14d scores go first. A score is multiplied by `n / (n + 20)`, where n is closed trades, so a thin record sits near 0, like an untested wallet. That applies to the paper part. The trader's own part (below) is added as is.
 
 ## What the numbers mean
@@ -17,7 +18,7 @@ The path is: bench -> record looks good -> 7-day holdout on new copies -> live.
 - **Low estimate (`lower_roi`):** average return per copy minus 1.53 standard errors, about the bottom of a one-sided 90% range. Each day is one sample, because copies from the same day move together. 1.53 is the t value for 5 days, slightly strict with more.
 
 ## If you copied only them
-What we would have made copying one wallet and nobody else over the last 30 days. It sets the order of the Wallets page. **It is an estimate, and it never makes a wallet live:** no gate reads it. Code: `internal/compare/copyonly.go`, costs in `internal/jobs/copyonly.go`, stored as `scores.copy_only` on the 30d row at `ROTATION_DELAY_S`.
+What we would have made copying one wallet and nobody else over the last 30 days. It sets the order of the Wallets page. **It is an estimate, and it never makes a wallet live:** only joining the bench depends on it. Code: `internal/compare/copyonly.go`, costs in `internal/jobs/copyonly.go`, stored as `scores.copy_only` on the 30d row at `ROTATION_DELAY_S`.
 
 It replays the wallet's own trades, tracked plus backfilled:
 - **Size:** `COPY_SIZE_USD` ($25) on their first buy of a coin, if it is at least `MIN_TARGET_BUY_SOL`. Sells mirror by percentage. A new copy starts when they are out and buy again. Real orders use `EXEC_SIZE_USD`, which may differ.
@@ -102,6 +103,7 @@ Each check compares the last 7 days with the 23 before. Drift demotes a live wal
 The older demotion rules stay: negative 14d PnL or `copy_score`, or drawdown at the limit. A wallet made live by hand is still held for 24 hours unless it hits the drawdown limit.
 
 ## Limits
+- On 2027-01-01 `cmd/screen` read 261 new wallets. Of 192 judged on their first 20 days, 11 made money without their best coin and 1 still did over the last 10 (by $0.04). Early winners did no better later than early losers, so passing the screen is a reason to paper trade, not evidence of skill.
 - The thresholds are judgement calls, not fitted to our data. Review them once 20+ wallets have finished a holdout.
 - "If you copied only them" assumes every order lands and ignores our stop loss, `EXEC_MAX_PREMIUM_PCT`, `MAX_MINT_USD` and position limits. It uses one SOL price for all 30 days. With 50 wallets, one can look Promising by luck.
 - The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in other tokens are left out. The calendar counts days in Toronto time, this in UTC.

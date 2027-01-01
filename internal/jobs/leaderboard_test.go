@@ -60,7 +60,7 @@ func TestRefillAddsBestUntriedAndRetriesOldDrops(t *testing.T) {
 	st.AddWallet(ctx, model.Wallet{Address: addrD, Status: model.StatusDropped, AddedAt: now.AddDate(0, 0, -60), StatusAt: now.AddDate(0, 0, -40)})
 	ls := ParseKolscan(kolscanPage())
 
-	added, err := Refill(ctx, st, bus.NewMemory(), ls, 3, 30*24*time.Hour, now)
+	added, err := Refill(ctx, st, bus.NewMemory(), ls, 3, 30*24*time.Hour, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +78,11 @@ func TestRefillAddsBestUntriedAndRetriesOldDrops(t *testing.T) {
 		}
 	}
 	// Full: nothing more.
-	if added, _ := Refill(ctx, st, bus.NewMemory(), ls, 3, 30*24*time.Hour, now); len(added) != 0 {
+	if added, _ := Refill(ctx, st, bus.NewMemory(), ls, 3, 30*24*time.Hour, now, nil); len(added) != 0 {
 		t.Fatalf("over target: %v", added)
 	}
 	// With room, the losing and stat-less traders fill in, in page order.
-	if added, _ := Refill(ctx, st, bus.NewMemory(), ls, 5, 30*24*time.Hour, now); len(added) != 2 || added[0] != addrA || added[1] != addrC {
+	if added, _ := Refill(ctx, st, bus.NewMemory(), ls, 5, 30*24*time.Hour, now, nil); len(added) != 2 || added[0] != addrA || added[1] != addrC {
 		t.Fatalf("rest %v", added)
 	}
 }

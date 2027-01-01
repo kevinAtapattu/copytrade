@@ -108,7 +108,8 @@ func (h StoreHistory) TokenTrades(ctx context.Context, tok model.Token) ([]model
 
 // Discover scans 5x+ tokens, records hits, adds repeat names to the bench, then
 // prunes inactive/bad/over-cap bench wallets. hist nil means StoreHistory.
-func Discover(ctx context.Context, st store.Store, b bus.Bus, c config.Config, now time.Time, hist History) (DiscoveryResult, error) {
+// New names must pass gate.
+func Discover(ctx context.Context, st store.Store, b bus.Bus, c config.Config, now time.Time, hist History, gate *Gate) (DiscoveryResult, error) {
 	if hist == nil {
 		hist = StoreHistory{st}
 	}
@@ -193,6 +194,17 @@ func Discover(ctx context.Context, st store.Store, b bus.Bus, c config.Config, n
 	for _, w := range cands {
 		hs := per[w]
 		if len(hs) < c.DiscoveryMinHits || known[w] {
+			continue
+		}
+		why, err := gate.Check(ctx, w, now)
+		if errors.Is(err, ErrBudget) {
+			break
+		}
+		if err != nil {
+			slog.Warn("screening wallet", "wallet", w, "err", err)
+			continue
+		}
+		if why != "" {
 			continue
 		}
 		var mints []string

@@ -14,6 +14,7 @@ import (
 	"copytrade/internal/history"
 	"copytrade/internal/jobs"
 	"copytrade/internal/model"
+	"copytrade/internal/screen"
 	"copytrade/internal/solana"
 )
 
@@ -43,6 +44,18 @@ func main() {
 		hist = capped{history.Fetcher{RPC: rpc, MaxPages: a.Cfg.DiscoveryMaxPages, MaxTx: a.Cfg.DiscoveryMaxTx}, rpc, a.Cfg.DiscoveryRPCDailyMax}
 	}
 
+	var gate *jobs.Gate
+	if a.Cfg.DataMode == "snapshot" {
+		gate = &jobs.Gate{Store: a.Store, Daily: a.Cfg.ScreenDailyCredits, RetryAfter: a.Cfg.RetryDroppedAfter,
+			Read: func(ctx context.Context, wallet string, credits int) (model.CopyOnly, string, int, error) {
+				params, err := jobs.CopyParams(ctx, a.Store, a.Cfg, time.Now())
+				if err != nil {
+					return model.CopyOnly{}, "", 0, err
+				}
+				return screen.Wallet(ctx, a.Cfg.SolanaRPCURL, wallet, credits, http.DefaultTransport, params(wallet))
+			}}
+	}
+
 	var mu sync.Mutex
 	var last jobs.DiscoveryResult
 	var lastRun time.Time
@@ -67,7 +80,7 @@ func main() {
 				ls, err := jobs.FetchKolscan(a.Ctx, hc, a.Cfg.LeaderboardURL)
 				if err == nil {
 					var added []string
-					added, err = jobs.Refill(a.Ctx, a.Store, a.Bus, ls, target, a.Cfg.RetryDroppedAfter, time.Now())
+					added, err = jobs.Refill(a.Ctx, a.Store, a.Bus, ls, target, a.Cfg.RetryDroppedAfter, time.Now(), gate)
 					slog.Info("leaderboard", "traders", len(ls), "added", len(added), "target", target)
 				}
 				if err != nil {
@@ -87,7 +100,7 @@ func main() {
 	defer t.Stop()
 	for {
 		now := time.Now()
-		res, err := jobs.Discover(a.Ctx, a.Store, a.Bus, a.Cfg, now, hist)
+		res, err := jobs.Discover(a.Ctx, a.Store, a.Bus, a.Cfg, now, hist, gate)
 		if err != nil {
 			slog.Error("discovery run", "err", err)
 			jobs.EmitError(a.Ctx, a.Bus, "discovery", err)

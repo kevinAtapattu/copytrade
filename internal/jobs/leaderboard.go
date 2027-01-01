@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -111,7 +112,8 @@ func FetchKolscan(ctx context.Context, hc *http.Client, url string) ([]Leader, e
 // rest of the list in page order. A dropped wallet gets another try once it was
 // dropped at least retryAfter ago and is profitable on the board again; retryAfter
 // should cover the 30-day score window, or the old losses drop it straight away.
-func Refill(ctx context.Context, st store.Store, b bus.Bus, leaders []Leader, target int, retryAfter time.Duration, now time.Time) ([]string, error) {
+// Everyone must pass gate.
+func Refill(ctx context.Context, st store.Store, b bus.Bus, leaders []Leader, target int, retryAfter time.Duration, now time.Time, gate *Gate) ([]string, error) {
 	wallets, err := st.ListWallets(ctx)
 	if err != nil {
 		return nil, err
@@ -153,6 +155,17 @@ func Refill(ctx context.Context, st store.Store, b bus.Bus, leaders []Leader, ta
 	for _, l := range cands {
 		if len(added) >= free {
 			break
+		}
+		why, err := gate.Check(ctx, l.Address, now)
+		if errors.Is(err, ErrBudget) {
+			break
+		}
+		if err != nil {
+			slog.Warn("screening wallet", "wallet", l.Address, "err", err)
+			continue
+		}
+		if why != "" {
+			continue
 		}
 		reason := "kolscan: listed trader"
 		if l.Days > 0 {

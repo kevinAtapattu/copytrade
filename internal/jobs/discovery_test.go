@@ -60,7 +60,7 @@ func TestDiscoverFindsRepeatEarlyBuyerOnMigratedTokens(t *testing.T) {
 			sellAll(curveTrade(mint, "LATE", model.SideSell, 60, 0, start.Add(3*time.Minute)), late.TokenAmount),
 		}
 	}
-	res, err := Discover(ctx, st, bus.NewMemory(), c, now, hist)
+	res, err := Discover(ctx, st, bus.NewMemory(), c, now, hist, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestDiscoverStopsAtBudgetAndScansNewestFirst(t *testing.T) {
 		at := now.Add(-time.Duration(i) * time.Hour)
 		st.SeedMigratedToken(ctx, model.Token{Mint: mint, FirstSeen: at, FirstPrice: curve.LaunchPrice, MaxPrice: curve.CompletePrice})
 	}
-	res, err := Discover(ctx, st, bus.NewMemory(), c, now, &fakeHistory{budget: 1})
+	res, err := Discover(ctx, st, bus.NewMemory(), c, now, &fakeHistory{budget: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestDiscoverIgnoresOldHits(t *testing.T) {
 			st.InsertDiscoveryHit(ctx, model.DiscoveryHit{Wallet: w, Mint: mint, ExitMult: 3, FoundAt: now.AddDate(0, 0, -age)})
 		}
 	}
-	res, err := Discover(ctx, st, bus.NewMemory(), config.Config{DiscoveryMinHits: 2, DropInactiveDays: 7}, now, nil)
+	res, err := Discover(ctx, st, bus.NewMemory(), config.Config{DiscoveryMinHits: 2, DropInactiveDays: 7}, now, nil, nil)
 	if err != nil || len(res.Added) != 1 || res.Added[0] != "FRESH" {
 		t.Fatalf("added %v %v", res.Added, err)
 	}
