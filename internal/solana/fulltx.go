@@ -109,10 +109,11 @@ type AddressQuery struct {
 func (r *RPC) GetTransactionsForAddress(ctx context.Context, addr string, q AddressQuery) (txs []FullTx, next string, err error) {
 	filters := map[string]any{"status": "succeeded", "blockTime": map[string]any{"gte": q.From.Unix(), "lte": q.To.Unix()}}
 	if q.TransfersOnly {
+		// Helius takes this filter at finalized commitment only.
 		filters["tokenTransfer"] = map[string]any{"direction": "any"}
 	}
 	opts := map[string]any{"transactionDetails": "full", "encoding": "json", "maxSupportedTransactionVersion": 1,
-		"commitment": "confirmed", "sortOrder": "desc", "limit": q.Limit, "filters": filters}
+		"commitment": "finalized", "sortOrder": "desc", "limit": q.Limit, "filters": filters}
 	if q.OldestFirst {
 		opts["sortOrder"] = "asc"
 	}

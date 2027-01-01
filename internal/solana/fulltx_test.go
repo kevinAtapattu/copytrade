@@ -39,7 +39,7 @@ func TestGetTransactionsForAddress(t *testing.T) {
 	if bc, err := txs[0].BalanceChange("OWNER", "M"); err != nil || bc.SolDelta != 2 || bc.TokenAfter != 7 {
 		t.Fatalf("balance %+v, %v", bc, err)
 	}
-	want := `{"id":1,"jsonrpc":"2.0","method":"getTransactionsForAddress","params":["ADDR",{"commitment":"confirmed","encoding":"json",` +
+	want := `{"id":1,"jsonrpc":"2.0","method":"getTransactionsForAddress","params":["ADDR",{"commitment":"finalized","encoding":"json",` +
 		`"filters":{"blockTime":{"gte":10,"lte":20},"status":"succeeded"},"limit":100,"maxSupportedTransactionVersion":1,"sortOrder":"desc","transactionDetails":"full"}]}`
 	if got != want {
 		t.Fatalf("request\n%s\nwant\n%s", got, want)
