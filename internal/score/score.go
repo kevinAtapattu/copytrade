@@ -94,7 +94,8 @@ func Compute(wallet string, delay, window int, now time.Time, ps []model.SimPosi
 		}
 	}
 	s.ActiveDays = now.Sub(first).Hours() / 24
-	s.Score = ScoreOf(s, prm.SizeUSD)
+	s.CopyScore = ScoreOf(s, prm.SizeUSD)
+	s.Score = s.CopyScore
 	s.DistinctDays, s.PnlExBestDayUSD = dayStats(ps, outs)
 	if roi, se, days := ROI(ps, outs, prm.SizeUSD); days > 1 {
 		s.LowerROI = roi - Z*se
@@ -140,6 +141,8 @@ func MaxDrawdown(outs []Outcome, bankroll float64) float64 {
 type Scorer struct {
 	Store store.Store
 	P     Params
+	// History returns a trader's own record. Nil scores paper copies only.
+	History func(ctx context.Context, wallet string, now time.Time) (History, error)
 }
 
 // Run computes and stores a score snapshot at now. Returns the new scores.
@@ -157,10 +160,18 @@ func (sc *Scorer) Run(ctx context.Context, now time.Time) ([]model.Score, error)
 		if err != nil {
 			return nil, err
 		}
+		var hist History
+		if sc.History != nil {
+			if hist, err = sc.History(ctx, w.Address, now); err != nil {
+				return nil, err
+			}
+		}
 		for _, d := range model.Delays {
 			for _, win := range Windows {
 				b := book.Between(d, now.AddDate(0, 0, -win), now)
-				out = append(out, Compute(w.Address, d, win, now, b.Positions, b.Outcomes, sc.P))
+				s := Compute(w.Address, d, win, now, b.Positions, b.Outcomes, sc.P)
+				ApplyHistory(&s, hist)
+				out = append(out, s)
 			}
 		}
 	}
