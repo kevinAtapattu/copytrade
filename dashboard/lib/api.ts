@@ -44,6 +44,10 @@ export type Trade = {
   signature: string; mint: string; trader: string; side: "buy" | "sell"; sol_amount: number; token_amount: number;
   new_token_balance: number; v_sol: number; v_tokens: number; pool: string; received_at: string; is_target: boolean;
 };
+// A trade whose price we couldn't turn into SOL: its amounts aren't SOL.
+export const unpriced = (t: Trade) => t.pool === "nonsol";
+// What each coin that isn't priced in SOL is priced in, by the coin's mint. Show it with <Coin>.
+export type PricedIn = Record<string, string>;
 export type SimTrade = {
   id: string; position_id: string; target_sig: string; wallet: string; mint: string; delay_s: number; side: string;
   target_at: string; fill_at: string; sol_amount: number; token_amount: number; spot_price: number; fill_price: number;

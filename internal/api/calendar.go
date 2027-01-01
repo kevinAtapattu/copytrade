@@ -271,14 +271,12 @@ func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
 	}
 	n := min(max(qInt(r, "n", 3), 1), 20)
 	strict := q.Get("strict") != "0" // only wallets whose copies made money
-	loc, err := time.LoadLocation(s.Cfg.AlertTZ)
-	if err != nil {
-		loc = time.UTC
-	}
+	loc := s.loc()
 	now := s.Now()
 	since := now.AddDate(0, 0, -120)
 	real := q.Get("mode") == "live"
 	var ps []model.SimPosition
+	var err error
 	if real {
 		// Real money: the auto-trader's live copies, every wallet it copied.
 		pick = "all"
@@ -358,9 +356,13 @@ func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
 	}
 	if date := q.Get("date"); date != "" {
 		var ws []calWallet
+		var closed []string
 		for _, cw := range res.byDate[date] {
 			cw.UsUSD, cw.ThemUSD = round2(cw.UsUSD), round2(cw.ThemUSD)
 			sort.Slice(cw.Copies, func(i, j int) bool { return cw.Copies[i].UsUSD > cw.Copies[j].UsUSD })
+			for _, c := range cw.Copies {
+				closed = append(closed, c.Mint)
+			}
 			ws = append(ws, *cw)
 		}
 		sort.Slice(ws, func(i, j int) bool { return ws[i].UsUSD > ws[j].UsUSD })
@@ -368,7 +370,7 @@ func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
 		if pick == "best" {
 			day.Picks = picksFor(date, in)
 		}
-		out["day"] = day
+		out["day"], out["priced_in"] = day, s.pricedIn(ctx, nil, closed)
 	}
 	if wallet == "" {
 		// Wallet list for the picker: everyone with copies in the period, best first.

@@ -5,7 +5,7 @@ import { Suspense, useState } from "react";
 import { Chevron, WEEKDAYS, compact, fmtDay, tint } from "@/components/PnlCalendar";
 import { Err, Stat } from "@/components/ui";
 import { Wallet, useApi, useWalletNames } from "@/lib/api";
-import { pnlClass, short, ssol, usd } from "@/lib/format";
+import { pnlClass, short, ssol, tzName, usd } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/glossary";
 import { History, HistoryDay, Unit, gapReasons, monthCells, monthsBetween, openMonth, shift, summarize } from "./history";
 
@@ -96,7 +96,6 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
   const day = days.find((d) => d.date === sel);
   const count = monthCells(month).filter(Boolean).length;
   const tz = range.data.timezone;
-  const eastern = tz === "America/Toronto" || tz === "America/New_York";
   const unmatched = api.data?.unmatched ?? 0;
   const gaps = api.data?.gap_days ?? {};
   return (
@@ -136,7 +135,7 @@ function WalletHistory({ wallet, name }: { wallet: string; name: string }) {
           {unmatched > 0 && <li>{leftOut(unmatched, api.data?.gaps)}</li>}
           {api.data?.truncated && <li role="alert">History reached the record limit. Earlier activity may be missing.</li>}
           <li>{wallet ? "Sales of the same coin on one day count as one win or loss." : "Each closed position counts once. Open positions are excluded."}</li>
-          <li>Days follow {eastern ? "Eastern time" : tz}.</li>
+          <li>Days follow {tzName(tz)} time.</li>
         </ul>
       </section>
     </>

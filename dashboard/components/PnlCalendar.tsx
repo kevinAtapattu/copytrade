@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Err, Stat } from "@/components/ui";
+import { Coin, Err, Stat } from "@/components/ui";
+import { PricedIn } from "@/lib/api";
 import { dur, pnlClass, short, usd } from "@/lib/format";
 
 export type Copy = { mint: string; opened_at: string; closed_at?: string; cost_usd: number; us_usd: number; them_usd: number | null };
@@ -9,6 +10,7 @@ export type Day = { date: string; us_usd: number; them_usd: number; closed: numb
 export type Calendar = {
   tz: string; delay: number; pick: string; n: number; today: string; days: Day[]; open_usd: number; open: number;
   picks_today: string[] | null; wallets?: { address: string; pnl_usd: number }[]; day?: Day; strict?: boolean; loose_us_usd?: number;
+  priced_in?: PricedIn; // for the coins in day
   winners?: { address: string; us_usd: number; closed: number }[];
 };
 
@@ -147,8 +149,8 @@ export function MonthGrid({ days, today, month, sel, onSelect, children }: {
 }
 
 // One day's closed copies, as a tab per trader (one tab when showing a single wallet).
-export function DayDetail({ date, day, error, name, note, onClose, size = "$25 copies", themHint = "their trades, scaled to $25" }: {
-  date: string; day?: Day; error?: string | null; name: (a: string) => string; note?: React.ReactNode; onClose: () => void;
+export function DayDetail({ date, day, pricedIn, error, name, note, onClose, size = "$25 copies", themHint = "their trades, scaled to $25" }: {
+  date: string; day?: Day; pricedIn?: PricedIn; error?: string | null; name: (a: string) => string; note?: React.ReactNode; onClose: () => void;
   size?: string; themHint?: string; // what "us" and "them" mean, for the stat hints
 }) {
   const ws = day?.wallets ?? [];
@@ -190,7 +192,7 @@ export function DayDetail({ date, day, error, name, note, onClose, size = "$25 c
               <Stat label="Us" value={usd(w.us_usd, true)} tone={w.us_usd} hint={`our ${size}`} />
               <Stat label="Them" value={usd(w.them_usd, true)} tone={w.them_usd} hint={themHint} />
               <Stat label="Us minus them" value={usd(w.us_usd - w.them_usd, true)} hint="what copying late cost or gained" />
-              <Stat label="Closed" value={`${w.won} of ${w.closed} won`} hint={w.address.slice(0, 4) + ".." + w.address.slice(-4)} />
+              <Stat label="Closed" value={`${w.won} of ${w.closed} won`} hint={short(w.address)} />
             </div>
             <div className="table-wrap">
               <table>
@@ -198,7 +200,7 @@ export function DayDetail({ date, day, error, name, note, onClose, size = "$25 c
                 <tbody>
                   {(w.copies ?? []).map((c) => (
                     <tr key={c.mint + c.opened_at}>
-                      <td><a className="mono" href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer">{short(c.mint)}</a></td>
+                      <td><Coin mint={c.mint} pricedIn={pricedIn} /></td>
                       <td className="num muted">{c.closed_at ? dur((Date.parse(c.closed_at) - Date.parse(c.opened_at)) / 1000) : "-"}</td>
                       <td className="num hide-sm muted">{usd(c.cost_usd)}</td>
                       <td className={`num ${pnlClass(c.them_usd)}`}>{c.them_usd == null ? "-" : usd(c.them_usd, true)}</td>

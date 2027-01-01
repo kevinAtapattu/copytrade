@@ -2,9 +2,9 @@
 import Link from "next/link";
 import { useState } from "react";
 import LineChart, { mergeSeries } from "@/components/LineChart";
-import { Err, Hero, Mark, Seg, Stat, Table, Term, WalletName } from "@/components/ui";
-import { LiveFill, LivePosition, Point, Score, SimPosition, Wallet, useApi, useEvents, useWalletNames } from "@/lib/api";
-import { ago, num, pnlClass, short, sol, usd } from "@/lib/format";
+import { Coin, Err, Hero, Mark, OrderStatus, Seg, Stat, Table, Term, WalletName, orderDelay, orderSide } from "@/components/ui";
+import { LiveFill, LivePosition, Point, PricedIn, Score, SimPosition, Wallet, useApi, useEvents, useWalletNames } from "@/lib/api";
+import { ago, num, pnlClass, short, sol, tzName, usd } from "@/lib/format";
 import { help } from "@/lib/glossary";
 import { useView } from "@/lib/view";
 import { VERDICT, copyOnly, copyTone, verdictCounts, verdictWhy } from "./wallets/score";
@@ -20,6 +20,7 @@ type Overview = {
   equity: Point[]; exec_equity: Point[]; open_positions: (SimPosition & Marked)[]; exec_open: (LivePosition & Marked)[] | null; exec_mode: string; positions: number;
   run_mode: string; live_wallets: string[] | null;
   exec_today: Open;
+  priced_in?: PricedIn;
   exec_pnl: { week: number; all: number; since: string | null };
   wallet: { address: string; balance_sol: number; sol_usd?: number } | null;
 };
@@ -53,7 +54,7 @@ function RealOverview() {
   const api = useApi<Overview>("overview?mode=live");
   const { data, error } = api;
   const { names } = useWalletNames();
-  const orders = useApi<{ fills: LiveFill[] | null }>("executor?mode=live&limit=15", 10000);
+  const orders = useApi<{ fills: LiveFill[] | null; priced_in?: PricedIn }>("executor?mode=live&limit=15", 10000);
   const ex = orders.data;
   if (!data) return <><div className="page-head"><h2>Overview</h2></div>{error ? <Err error={error} /> : <div className="empty">Loading...</div>}</>;
   const t = data.exec_today;
@@ -95,7 +96,7 @@ function RealOverview() {
             empty="Nothing open. A trade opens here when a wallet you copy buys."
             cols={[
               { key: "wallet", label: "Copying", render: (p) => <WalletName addr={p.wallet} names={names} /> },
-              { key: "mint", label: "Token", render: (p) => <a className="mono" href={`https://pump.fun/coin/${p.mint}`} target="_blank" rel="noreferrer">{short(p.mint)}</a> },
+              { key: "mint", label: "Token", render: (p) => <Coin mint={p.mint} pricedIn={data?.priced_in} /> },
               { key: "opened", label: "Opened", sort: (p) => p.opened_at, render: (p) => ago(p.opened_at) },
               { key: "cost", label: "In", num: true, hideSm: true, render: (p) => usd(p.cost_sol * p.sol_usd) },
               { key: "mark", label: "Now", help: help("open"), num: true, sort: (p) => p.mark_pnl_usd ?? 0, render: (p) => <Mark p={p} /> },
@@ -104,18 +105,14 @@ function RealOverview() {
         <div className="card">
           <h3>Recent orders</h3>
           <Err {...orders} />
-          <div className="sub" style={{ marginBottom: 8 }}>Skipped buys of coins priced in something other than SOL are left out; the Auto-trader page lists them.</div>
-          <Table rows={(ex?.fills ?? []).filter((f) => !f.error?.startsWith("not on a SOL bonding curve"))} rowKey={(f) => f.id} loading={orders.loading} empty={orders.error ? "Orders didn't load." : "No real orders yet. The first one goes out on the next buy by a wallet you copy."}
+          <Table rows={ex?.fills ?? []} rowKey={(f) => f.id} loading={orders.loading} empty={orders.error ? "Orders didn't load." : "No real orders yet. The first one goes out on the next buy by a wallet you copy."}
             cols={[
               { key: "t", label: "Sent", render: (f) => new Date(f.sent_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) },
-              { key: "st", label: "Status", render: (f) => f.signature ? <a href={`https://solscan.io/tx/${f.signature}`} target="_blank" rel="noreferrer"
-                className={`badge ${f.status === "failed" ? "failed" : ""}`} title={f.error}>{f.status}</a>
-                : <span className={`badge ${f.status === "failed" ? "failed" : ""}`} title={f.error}>{f.status}</span> },
-              { key: "side", label: "Order", render: (f) => `${f.side}${f.reason !== "copy" ? ` (${f.reason.replace(/_/g, " ")})` : ""}` },
-              { key: "mint", label: "Token", render: (f) => <span className="mono">{short(f.mint)}</span> },
+              { key: "st", label: "Status", render: (f) => <OrderStatus f={f} /> },
+              { key: "side", label: "Order", render: orderSide },
+              { key: "mint", label: "Token", render: (f) => <Coin mint={f.mint} pricedIn={ex?.priced_in} /> },
               { key: "amt", label: "SOL", num: true, render: (f) => f.status === "filled" ? num(f.sol_amount, 4) : "-" },
-              { key: "lat", label: "Delay", help: "Time from their trade to our order landing.", num: true,
-                render: (f) => f.filled_at ? `${((new Date(f.filled_at).getTime() - new Date(f.target_at).getTime()) / 1000).toFixed(1)}s` : "-" },
+              { key: "lat", label: "Delay", help: "Time from their trade to our order landing.", num: true, render: orderDelay },
             ]} />
         </div>
       </div>
@@ -188,7 +185,7 @@ function PaperOverview() {
       {!data || !t ? !error && <div className="empty">Loading...</div> : <>
       {nobody ? <OnePerson /> : <>
       <Hero label="Paper balance" value={usd(data.bankroll_usd + data.pnl.all)}>
-        <Today t={t} what="copies" tz={tzName(t.tz) ?? t.tz} />
+        <Today t={t} what="copies" tz={tzName(t.tz)} />
         <div className="sub">Started at {usd(data.bankroll_usd)}. Pretend money.</div>
         <Link href="/history" className="btn hero-link">P&amp;L history by day</Link>
       </Hero>
@@ -226,7 +223,7 @@ function PaperOverview() {
             initialSort={{ key: "opened", desc: true }}
             cols={[
               { key: "wallet", label: "Copying", render: (p) => <WalletName addr={p.wallet} names={names} /> },
-              { key: "mint", label: "Token", hideSm: true, render: (p) => <a className="mono" href={`https://pump.fun/coin/${p.mint}`} target="_blank" rel="noreferrer">{short(p.mint)}</a> },
+              { key: "mint", label: "Token", hideSm: true, render: (p) => <Coin mint={p.mint} pricedIn={data?.priced_in} /> },
               { key: "opened", label: "Opened", sort: (p) => p.opened_at, render: (p) => ago(p.opened_at) },
               { key: "mark", label: "Now", help: help("open"), num: true, sort: (p) => p.mark_pnl_usd ?? 0, render: (p) => <Mark p={p} /> },
             ]} />
@@ -236,7 +233,7 @@ function PaperOverview() {
               <Table rows={data!.exec_open ?? []} rowKey={(p) => p.id} cols={[
                 { key: "mode", label: "Mode", render: (p) => <span className="badge">{p.mode}</span> },
                 { key: "wallet", label: "Copying", render: (p) => <WalletName addr={p.wallet} names={names} /> },
-                { key: "mint", label: "Token", render: (p) => <span className="mono">{short(p.mint)}</span> },
+                { key: "mint", label: "Token", render: (p) => <Coin mint={p.mint} pricedIn={data?.priced_in} /> },
                 { key: "cost", label: "Cost", num: true, render: (p) => usd(p.cost_sol * p.sol_usd) },
                 { key: "held", label: "Tokens", num: true, render: (p) => num(p.tokens_held, 0) },
               ]} />
@@ -266,10 +263,6 @@ const KIND: Record<string, string> = {
   sim_fill: "paper copy", copy_closed: "copy closed", exec_closed: "auto-trader closed", live_fill: "auto-trader",
   rotation: "wallet", info: "note", error: "problem", discovery: "discovery",
 };
-
-function tzName(tz: string) {
-  return tz === "America/Toronto" || tz === "America/New_York" ? "Eastern" : tz === "UTC" ? "UTC" : tz.split("/").pop()?.replace(/_/g, " ");
-}
 
 function describe(e: { kind: string; data?: unknown }, names: Map<string, string>) {
   const d = e.data as Record<string, unknown> | undefined;

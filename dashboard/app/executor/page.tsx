@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Hero, Mark, Seg, Table, WalletName } from "@/components/ui";
-import { ApiError, LiveFill, LivePosition, apiSend, useApi, useWalletNames } from "@/lib/api";
+import { Coin, Hero, Mark, OrderStatus, Seg, Table, WalletName, orderDelay, orderSide } from "@/components/ui";
+import { ApiError, LiveFill, LivePosition, PricedIn, apiSend, useApi, useWalletNames } from "@/lib/api";
 import { help } from "@/lib/glossary";
 import { ago, num, pnlClass, price, short, sol, time, usd } from "@/lib/format";
 import { Confirm, Facts, Freshness, Notice, useStale } from "./parts";
@@ -13,6 +13,7 @@ type Exec = {
   mode: string; view: string; kill_switch: boolean; fills: LiveFill[] | null; positions: LivePosition[] | null;
   day_realized_usd: number; daily_loss_limit_usd: number; max_open_positions: number; stop_loss_pct: number;
   size_usd: number; avg_gap_vs_sim_pct: number; gap_samples: number;
+  priced_in?: PricedIn;
   day_result_usd?: number; day_stopped?: boolean; // what the daily limit checks: closed today plus open copies
 };
 
@@ -183,7 +184,7 @@ export default function ExecutorPage() {
                 <div className={s.who}>
                   <WalletName addr={x.wallet} names={names} />
                   <span className={s.meta}>
-                    <a className="mono" href={`https://pump.fun/coin/${x.mint}`} target="_blank" rel="noreferrer">{short(x.mint)}</a>, bought {ago(x.opened_at)}
+                    <Coin mint={x.mint} pricedIn={data?.priced_in} />, bought {ago(x.opened_at)}
                   </span>
                 </div>
                 <div className={s.worth}>
@@ -222,7 +223,7 @@ export default function ExecutorPage() {
             render: (x) => <span className={pnlClass(x.proceeds_sol - x.cost_sol)}>{usd((x.proceeds_sol - x.cost_sol) * x.sol_usd, true)}</span> },
           { key: "r", label: "Closed", sort: (x) => x.closed_at ?? "", render: (x) => time(x.closed_at) },
           { key: "o", label: "Opened", sort: (x) => x.opened_at, render: (x) => time(x.opened_at) },
-          { key: "t", label: "Token", render: (x) => <span className="mono">{short(x.mint)}</span> },
+          { key: "t", label: "Token", render: (x) => <Coin mint={x.mint} pricedIn={data?.priced_in} /> },
           { key: "c", label: "Cost", num: true, render: (x) => sol(x.cost_sol) },
         ]} />
       </details>
@@ -230,12 +231,12 @@ export default function ExecutorPage() {
         <summary>Orders vs paper copies ({fills.length})</summary>
         <Table rows={fills} rowKey={(f) => f.id} empty={`No ${shown} orders yet`} cols={[
           { key: "t", label: "Sent", render: (f) => time(f.sent_at) },
-          { key: "st", label: "Status", render: (f) => <span className={`badge ${f.status === "failed" ? "failed" : ""}`} title={f.error}>{f.status}</span> },
-          { key: "side", label: "Side", render: (f) => `${f.side}${f.reason !== "copy" ? ` (${f.reason})` : ""}` },
+          { key: "st", label: "Status", render: (f) => <OrderStatus f={f} /> },
+          { key: "side", label: "Side", render: orderSide },
           { key: "w", label: "Copying", render: (f) => <WalletName addr={f.wallet} names={names} /> },
           { key: "px", label: "Our price", num: true, render: (f) => <span className="mono">{price(f.fill_price)}</span> },
           { key: "sim", label: "Paper +2s", num: true, render: (f) => <span className="mono">{price(f.sim_fill_price)}</span> },
-          { key: "lat", label: "Delay", help: "Time from their trade to our order landing.", num: true, render: (f) => f.filled_at ? `${((new Date(f.filled_at).getTime() - new Date(f.target_at).getTime()) / 1000).toFixed(1)}s` : "-" },
+          { key: "lat", label: "Delay", help: "Time from their trade to our order landing.", num: true, render: orderDelay },
           { key: "fee", label: "Fees", num: true, render: (f) => sol(f.fees_sol) },
           { key: "err", label: "Error", render: (f) => <span className="muted">{f.error}</span> },
         ]} />
@@ -262,7 +263,7 @@ export default function ExecutorPage() {
           {askPos ? (
             <Facts rows={[
               ["Copying", names.get(askPos.wallet) ?? short(askPos.wallet)],
-              ["Token", short(askPos.mint)],
+              ["Token", <Coin key="t" mint={askPos.mint} pricedIn={data?.priced_in} />],
               ["Paid", usd(askPos.cost_sol * askPos.sol_usd)],
               ["Whole position if sold now", askPos.mark_pnl_usd == null ? "No price" : <Mark key="n" p={askPos} />],
             ]} />

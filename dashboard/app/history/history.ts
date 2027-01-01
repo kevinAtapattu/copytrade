@@ -35,7 +35,7 @@ export function openMonth(first: string, last: string, thisMonth: string) {
 
 // Why sales were left out, in words, biggest reason first.
 const GAP: Record<string, string> = {
-  other_coin: "paid in a coin other than SOL", missing_buy: "where we never saw the buy",
+  other_coin: "with a price we could not turn into SOL", missing_buy: "where we never saw the buy",
   unseen_exit: "where the tokens left without a sale we could see", no_price: "with no usable price",
 };
 export const gapReasons = (gaps: Record<string, number> = {}) =>

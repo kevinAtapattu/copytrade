@@ -39,6 +39,6 @@ test("the first week of a month opens on the month before, if we have it", () =>
 });
 
 test("left out sales are explained, biggest reason first", () => {
-  assert.equal(gapReasons({ missing_buy: 14, other_coin: 1096 }), "1,096 paid in a coin other than SOL, 14 where we never saw the buy");
+  assert.equal(gapReasons({ missing_buy: 14, other_coin: 1096 }), "1,096 with a price we could not turn into SOL, 14 where we never saw the buy");
   assert.equal(gapReasons(undefined), "");
 });

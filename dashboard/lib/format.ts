@@ -36,4 +36,7 @@ export const dur = (s: number | undefined) => {
   return `${(s / 86400).toFixed(1)}d`;
 };
 export const time = (iso: string | undefined) => (iso ? new Date(iso).toLocaleString() : "-");
+// Plain name for a time zone such as "America/Toronto".
+export const tzName = (tz: string) =>
+  tz === "America/Toronto" || tz === "America/New_York" ? "Eastern" : tz.split("/").pop()!.replace(/_/g, " ");
 export const pnlClass = (n: number | undefined | null) => (n == null || n === 0 ? "" : n > 0 ? "pos" : "neg");

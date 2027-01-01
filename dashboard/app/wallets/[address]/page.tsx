@@ -6,10 +6,10 @@ import LineChart, { mergeSeries } from "@/components/LineChart";
 import { Confirm, Facts, Freshness, Notice, useStale } from "@/app/executor/parts";
 import p from "@/app/executor/parts.module.css";
 import { Calendar, DayDetail, MonthGrid, fmtDay, keptHint, monthTotals, useMonth } from "@/components/PnlCalendar";
-import { Hero, Seg, Stat, Table, Term } from "@/components/ui";
-import { CompareRow, CompareSummary, Point, Rotation, Score, SimPosition, SimTrade, Trade, Wallet, evidence, useApi } from "@/lib/api";
+import { Coin, Hero, Seg, Stat, StatusBadge, Table, Term, TradeSol, TxLink } from "@/components/ui";
+import { CompareRow, CompareSummary, Point, PricedIn, Rotation, Score, SimPosition, SimTrade, Trade, Wallet, evidence, unpriced, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, price, short, spct, ssol, time, usd } from "@/lib/format";
-import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
+import { STATUS_LABEL, help } from "@/lib/glossary";
 import { Checks, MakeLive } from "../MakeLive";
 import { VERDICT, copyOnly, copyTone, missing, noHistory, scoreParts, verdictWhy } from "../score";
 import { useWalletActions } from "../useWalletActions";
@@ -18,7 +18,7 @@ import w from "../wallets.module.css";
 type Detail = {
   wallet: Wallet; scores: Score[]; score_history: Record<string, Score[]>; equity: Record<string, Point[]>;
   trades: (Trade & { price: number; sims: Record<string, SimTrade> })[]; positions: SimPosition[]; rotations: Rotation[] | null;
-  compare: CompareRow[] | null; compare_summary: CompareSummary;
+  compare: CompareRow[] | null; compare_summary: CompareSummary; priced_in?: PricedIn;
 };
 
 const DELAYS = [2, 10, 60];
@@ -44,7 +44,7 @@ export default function WalletDetail() {
       <div className={w.head}>
         <div>
           <h2>{data ? name : "Wallet"}</h2>
-          {data && status && <p><span className={`badge ${status === "paused" ? "bench" : status}`} title={STATUS_HELP[status]}>{STATUS_LABEL[status] ?? status}</span> {data.wallet.last_trade_at ? `Last trade ${ago(data.wallet.last_trade_at)}, found` : "Found"} by {data.wallet.source}</p>}
+          {data && status && <p><StatusBadge status={status} /> {data.wallet.last_trade_at ? `Last trade ${ago(data.wallet.last_trade_at)}, found` : "Found"} by {data.wallet.source}</p>}
           <a className="mono addr muted" href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer" title="Open on Solscan">{address}</a>
         </div>
         <div className={w.buttons}>
@@ -71,7 +71,7 @@ export default function WalletDetail() {
         </div>
       </div>
       {!!only?.copies && <section className={p.section} aria-label="How the estimate adds up">
-        <p className={w.assume}>An estimate, not a result: {usd(only.size_usd, false, 0)} on every coin they bought, at a price {pct(only.premium, 0)} worse than theirs because we are {only.delay_s}s late, sold 3% worse when they sold, after all fees. Coins they never sold count as worthless.</p>
+        <p className={w.assume}>An estimate, not a result: {usd(only.size_usd, false, 0)} on every coin they bought, including coins priced in other tokens, at a price {pct(only.premium, 0)} worse than theirs because we are {only.delay_s}s late, sold 3% worse when they sold, after all fees. Coins they never sold count as worthless.</p>
         <div className={w.pair}>
           <Facts rows={[
             ["Without the best coin", <span key="b" className={pnlClass(only.pnl_ex_best_usd)}>{usd(only.pnl_ex_best_usd, true, 0)}</span>],
@@ -86,7 +86,7 @@ export default function WalletDetail() {
             ["Coins left out", only.left_out],
           ]} />
         </div>
-        <div className={`sub ${w.after}`}>{only.partial && "No full scan of this wallet, so some trades may be missing. "}Left out: coins priced in another token, or bought before our record starts.</div>
+        <div className={`sub ${w.after}`}>{only.partial && "No full scan of this wallet, so some trades may be missing. "}Left out: coins we could not price in SOL, and coins they bought before our record starts.</div>
       </section>}
       <div className={w.top}>
         <h3 className={w.title}>Our paper copies</h3>
@@ -164,7 +164,7 @@ export default function WalletDetail() {
         </div>
         <Table rows={data?.compare ?? []} rowKey={(r) => r.mint} empty="No pump.fun trades from this wallet yet" cols={[
           { key: "at", label: "Their buy", sort: (r) => r.first_buy_at, render: (r) => time(r.first_buy_at) },
-          { key: "mint", label: "Token", render: (r) => <a className="mono" href={`https://pump.fun/coin/${r.mint}`} target="_blank" rel="noreferrer">{short(r.mint)}</a> },
+          { key: "mint", label: "Token", render: (r) => <Coin mint={r.mint} pricedIn={data?.priced_in} /> },
           { key: "in", label: "They spent", num: true, sort: (r) => r.their_sol_in, render: (r) => `${num(r.their_sol_in, 2)} SOL` },
           { key: "them", label: "Them", num: true, sort: (r) => r.their_pct,
             render: (r) => <><b className={pnlClass(r.their_pct)}>{spct(r.their_pct)}</b>{r.their_open && <span className="muted"> holding</span>}</> },
@@ -172,7 +172,7 @@ export default function WalletDetail() {
             key: `u${d}`, label: `Us +${d}s`, num: true, sort: (r: CompareRow) => r.ours?.[String(d)]?.pnl_pct ?? -1e9,
             render: (r: CompareRow) => {
               const c = r.ours?.[String(d)];
-              if (!c) return <span className="muted" title="Not copied: skipped (late, non-SOL, migrated) or still pending">-</span>;
+              if (!c) return <span className="muted" title="Not copied, or the copy is still on its way">-</span>;
               return <span title={`${usd(c.pnl_usd, true)} on ${num(c.cost_sol, 3)} SOL`}><span className={pnlClass(c.pnl_pct)}>{spct(c.pnl_pct)}</span>{c.open && <span className="muted"> open</span>}</span>;
             },
           })),
@@ -183,9 +183,9 @@ export default function WalletDetail() {
         <Table rows={data?.trades ?? []} rowKey={(t) => t.signature} empty="No trades seen yet" cols={[
           { key: "at", label: "Time", render: (t) => time(t.received_at) },
           { key: "side", label: "Side", render: (t) => <span className={t.side === "buy" ? "pos" : "neg"}>{t.side}</span> },
-          { key: "mint", label: "Token", render: (t) => <a className="mono" href={`https://pump.fun/coin/${t.mint}`} target="_blank" rel="noreferrer">{short(t.mint)}</a> },
-          { key: "sol", label: "Their SOL", num: true, render: (t) => t.pool === "nonsol" ? <span className="muted" title="Paid in another coin, not SOL">-</span> : num(t.sol_amount, 3) },
-          { key: "px", label: "Their price", num: true, render: (t) => <span className="mono">{price(t.price)}</span> },
+          { key: "mint", label: "Token", render: (t) => <Coin mint={t.mint} pricedIn={data?.priced_in} /> },
+          { key: "sol", label: "Their SOL", num: true, render: (t) => <TradeSol t={t} /> },
+          { key: "px", label: "Their price", num: true, render: (t) => <span className="mono">{price(unpriced(t) ? 0 : t.price)}</span> },
           ...DELAYS.map((d) => ({
             key: `s${d}`, label: `+${d}s fill`, num: true,
             render: (t: Detail["trades"][number]) => {
@@ -200,7 +200,7 @@ export default function WalletDetail() {
               );
             },
           })),
-          { key: "sig", label: "Tx", render: (t) => <a className="mono muted" href={`https://solscan.io/tx/${t.signature}`} target="_blank" rel="noreferrer">{short(t.signature)}</a> },
+          { key: "sig", label: "Tx", render: (t) => <TxLink sig={t.signature} /> },
         ]} />
         <div className="sub" style={{ marginTop: 8 }}>Percent = how much worse our all-in price was than theirs (fees + delay + slippage).</div>
       </details>
@@ -208,7 +208,7 @@ export default function WalletDetail() {
         <summary>Our paper positions, last 30 days</summary>
         <Table rows={data?.positions ?? []} rowKey={(p) => p.id} initialSort={{ key: "opened", desc: true }} cols={[
           { key: "d", label: "Delay", sort: (p) => p.delay_s, render: (p) => `+${p.delay_s}s` },
-          { key: "mint", label: "Token", render: (p) => <span className="mono">{short(p.mint)}</span> },
+          { key: "mint", label: "Token", render: (p) => <Coin mint={p.mint} pricedIn={data?.priced_in} /> },
           { key: "opened", label: "Opened", sort: (p) => p.opened_at, render: (p) => time(p.opened_at) },
           { key: "st", label: "Status", render: (p) => p.status },
           { key: "pnl", label: "Realized", num: true, sort: (p) => (p.proceeds_sol - p.cost_sol) * p.sol_usd,
@@ -275,7 +275,7 @@ function WalletCalendar({ address, name, delay }: { address: string; name: strin
         )}
       </section>
       {sel && detailError && <div className={p.section} role="alert">Could not load this day: {detailError}</div>}
-      {sel && (detail || !detailError) && <div className={w.day}><DayDetail key={`${sel}${q}`} date={sel} day={detail?.day} name={() => name} onClose={() => setSel(null)} /></div>}
+      {sel && (detail || !detailError) && <div className={w.day}><DayDetail key={`${sel}${q}`} date={sel} day={detail?.day} pricedIn={detail?.priced_in} name={() => name} onClose={() => setSel(null)} /></div>}
     </>
   );
 }

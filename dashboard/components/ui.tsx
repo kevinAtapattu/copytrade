@@ -1,7 +1,9 @@
 "use client";
 import { useEffect, useId, useMemo, useState } from "react";
 import Link from "next/link";
-import { pnlClass, short, usd } from "@/lib/format";
+import { LiveFill, PricedIn, Trade, unpriced } from "@/lib/api";
+import { num, pnlClass, short, usd } from "@/lib/format";
+import { STATUS_HELP, STATUS_LABEL, help as helpFor } from "@/lib/glossary";
 
 // Term underlines a word and explains it: on hover, or on tap since phones can't hover.
 export function Term({ help, children }: { help: string; children: React.ReactNode }) {
@@ -143,3 +145,41 @@ export function WalletName({ addr, names }: { addr: string; names: Map<string, s
     </Link>
   );
 }
+
+// Coin links a coin to its pump.fun page, and says what it is priced in when that isn't SOL.
+export function Coin({ mint, pricedIn }: { mint: string; pricedIn?: PricedIn }) {
+  const token = pricedIn?.[mint];
+  return (
+    <>
+      <a className="mono" href={`https://pump.fun/coin/${mint}`} target="_blank" rel="noreferrer">{short(mint)}</a>
+      {token && <span className="priced" title={helpFor("pricedIn")}> priced in {token}</span>}
+    </>
+  );
+}
+
+// TradeSol is how much SOL a wallet's trade was worth.
+export function TradeSol({ t }: { t: Trade }) {
+  return unpriced(t) ? <span className="muted" title="We couldn't work out this trade's price in SOL">-</span> : num(t.sol_amount, 3);
+}
+
+// TxLink opens a transaction on Solscan. An exit we only noticed by checking a balance has none.
+export function TxLink({ sig }: { sig?: string }) {
+  if (!sig) return "-";
+  if (sig.startsWith("exit-check:")) {
+    return <span className="muted" title="They no longer hold this token but we saw no sell (moved to another account, or sold on an exchange we don't read). Treated as a full exit.">exit found by balance check</span>;
+  }
+  return <a className="mono muted" href={`https://solscan.io/tx/${sig}`} target="_blank" rel="noreferrer">{short(sig)}</a>;
+}
+
+export function StatusBadge({ status, title = STATUS_HELP[status] }: { status: string; title?: string }) {
+  return <span className={`badge ${status === "paused" ? "bench" : status}`} title={title}>{STATUS_LABEL[status] ?? status}</span>;
+}
+
+// The auto-trader's orders, described the same way wherever they are listed.
+export function OrderStatus({ f }: { f: LiveFill }) {
+  const badge = <span className={`badge ${f.status === "failed" ? "failed" : ""}`} title={f.error}>{f.status}</span>;
+  return f.signature ? <a href={`https://solscan.io/tx/${f.signature}`} target="_blank" rel="noreferrer">{badge}</a> : badge;
+}
+export const orderSide = (f: LiveFill) => `${f.side}${f.reason !== "copy" ? ` (${f.reason.replace(/_/g, " ")})` : ""}`;
+export const orderDelay = (f: LiveFill) =>
+  f.filled_at ? `${((new Date(f.filled_at).getTime() - new Date(f.target_at).getTime()) / 1000).toFixed(1)}s` : "-";

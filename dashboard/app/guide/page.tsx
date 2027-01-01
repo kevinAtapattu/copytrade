@@ -27,7 +27,7 @@ const steps: { title: string; body: React.ReactNode; href: string; cta: string }
 
 const order: (keyof typeof GLOSSARY)[] = [
   "paper", "live", "delay", "watching", "liveWallet", "copyOnly", "score", "provisional", "history", "simPnl", "exBest", "themVsUs", "winRate",
-  "drawdown", "hold", "open", "closed", "slippage", "nonsol", "graduated", "discovery", "killSwitch", "lowData",
+  "drawdown", "hold", "open", "closed", "slippage", "pricedIn", "graduated", "discovery", "killSwitch", "lowData",
 ];
 
 export default function GuidePage() {

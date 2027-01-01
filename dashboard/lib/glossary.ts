@@ -58,9 +58,9 @@ export const GLOSSARY = {
   },
   open: { term: "Open position", def: "A copy we still hold. Its PnL is an estimate at the latest price and changes until it is sold." },
   closed: { term: "Closed position", def: "A copy that has been fully sold. Its PnL is final." },
-  nonsol: {
-    term: "Not copyable (other coin)",
-    def: "A token priced in a coin other than SOL. We can't price it, so we don't copy those trades.",
+  pricedIn: {
+    term: "Priced in another token",
+    def: "Most coins are priced in SOL. Some are priced in another token, such as USDC or NVDAx. We turn those prices into SOL, so these coins are copied and scored like any other.",
   },
   graduated: {
     term: "Graduated token",

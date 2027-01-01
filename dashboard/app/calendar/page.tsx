@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Calendar, DayDetail, MonthGrid, MonthSummary, fmtDay, monthTotals, useMonth } from "@/components/PnlCalendar";
 import { Err, Seg, Stat } from "@/components/ui";
 import { useApi, useWalletNames } from "@/lib/api";
-import { pnlClass, short, usd } from "@/lib/format";
+import { pnlClass, short, tzName, usd } from "@/lib/format";
 import { useView } from "@/lib/view";
 
 export default function CalendarPage() {
@@ -54,7 +54,7 @@ function RealCalendar() {
           <MonthSummary monthDays={monthDays} />
         </MonthGrid>
       </div>
-      {sel && <DayDetail key={sel} date={sel} day={detail?.day} error={detailError} name={name} onClose={() => setSel(null)}
+      {sel && <DayDetail key={sel} date={sel} day={detail?.day} pricedIn={detail?.priced_in} error={detailError} name={name} onClose={() => setSel(null)}
         size="real trades" themHint="their result on the same tokens, scaled to what you put in" />}
       <div className="grid stats" style={{ marginTop: 24 }}>
         <Stat label="Green days" value={monthDays.length ? `${green} of ${monthDays.length}` : "-"} hint="days you ended up" />
@@ -86,7 +86,7 @@ function PaperCalendar() {
   const { monthDays } = month;
   const { green, best, worst } = monthTotals(monthDays);
 
-  const tz = data?.tz === "America/Toronto" || data?.tz === "America/New_York" ? "Eastern" : data?.tz ?? "";
+  const tz = data ? tzName(data.tz) : "";
   const best_ = !wallet && (mode === "3" || mode === "5");
   const win = !wallet && mode === "win";
 
@@ -157,7 +157,7 @@ function PaperCalendar() {
         )}
         </MonthGrid>
       </div>
-      {sel && <DayDetail key={sel} date={sel} day={detail?.day} error={detailError} name={name} onClose={() => setSel(null)}
+      {sel && <DayDetail key={sel} date={sel} day={detail?.day} pricedIn={detail?.priced_in} error={detailError} name={name} onClose={() => setSel(null)}
         note={best_ && <>Picked that morning (top {mode}): {detail?.day?.picks?.length ? detail.day.picks.map(name).join(", ") : "nobody had 5+ closed copies yet"}.
           Copies that closed today could have been opened on an earlier day, when that day&apos;s picks applied.</>} />}
       <div className="grid stats" style={{ marginTop: 24 }}>

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -233,12 +234,8 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// "Today" is the local day (ALERT_TZ), matching the Discord summaries.
-	loc, err := time.LoadLocation(s.Cfg.AlertTZ)
-	if err != nil {
-		loc = time.UTC
-	}
-	ln := now.In(loc)
-	day := time.Date(ln.Year(), ln.Month(), ln.Day(), 0, 0, 0, 0, loc)
+	loc := s.loc()
+	day := midnight(dayOf(now, loc), loc)
 	sum := func(since time.Time) float64 {
 		t := 0.0
 		for _, o := range outs {
@@ -292,6 +289,13 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var shown []string
+	for _, p := range open {
+		shown = append(shown, p.Mint)
+	}
+	for _, p := range execOpen {
+		shown = append(shown, p.Mint)
+	}
 	et["open_unpriced"], et["open_stale"] = execMarks.unpriced, execMarks.stale
 	var liveWallets []string
 	for _, wl := range wallets {
@@ -314,6 +318,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"live_wallets":   liveWallets,
 		"wallet":         s.walletInfo(ctx, execMode),
 		"positions":      len(outs),
+		"priced_in":      s.pricedIn(ctx, nil, shown),
 	})
 }
 
@@ -369,19 +374,20 @@ func dailySeries(outs []score.Outcome) []point {
 	return pts
 }
 
-func round2(f float64) float64 { return float64(int64(f*100+copysign(0.5, f))) / 100 }
+func round2(f float64) float64 { return float64(int64(f*100+math.Copysign(0.5, f))) / 100 }
 
-func copysign(a, b float64) float64 {
-	if b < 0 {
-		return -a
+// loc is the time zone days are counted in (ALERT_TZ).
+func (s *Server) loc() *time.Location {
+	loc, err := time.LoadLocation(s.Cfg.AlertTZ)
+	if err != nil {
+		return time.UTC
 	}
-	return a
+	return loc
 }
 
 // tokens loads mints in one query and returns a lookup (nil for a token we don't have).
 func (s *Server) tokens(ctx context.Context, mints []string) (func(string) *model.Token, error) {
-	slices.Sort(mints)
-	m, err := s.Store.GetTokens(ctx, slices.Compact(mints))
+	m, err := s.Store.GetTokens(ctx, slices.Compact(slices.Sorted(slices.Values(mints))))
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +397,47 @@ func (s *Server) tokens(ctx context.Context, mints []string) (func(string) *mode
 		}
 		return nil
 	}, nil
+}
+
+// pricedIn names the token each coin is priced in, by the coin's mint. Coins priced in
+// SOL are left out. It covers the coins in trades and in mints. Only a label, so a failed
+// lookup costs the label and not the page.
+func (s *Server) pricedIn(ctx context.Context, trades []model.Trade, mints []string) map[string]string {
+	out := map[string]string{} // coin -> quote mint, then its symbol
+	toks, err := s.tokens(ctx, mints)
+	if err != nil {
+		slog.Warn("priced in", "err", err)
+		toks = func(string) *model.Token { return nil }
+	}
+	for _, m := range mints {
+		if t := toks(m); t != nil && t.QuoteMint != "" {
+			out[m] = t.QuoteMint
+		}
+	}
+	for _, t := range trades {
+		if t.QuoteMint != "" {
+			out[t.Mint] = t.QuoteMint
+		}
+	}
+	if len(out) == 0 {
+		return out
+	}
+	qs, err := s.Store.ListQuoteTokens(ctx)
+	if err != nil {
+		slog.Warn("priced in", "err", err)
+	}
+	symbols := map[string]string{}
+	for _, q := range qs {
+		symbols[q.Mint] = q.Symbol
+	}
+	for m, q := range out {
+		if sym := symbols[q]; sym != "" {
+			out[m] = sym
+		} else if len(q) > 10 {
+			out[m] = q[:4] + ".." + q[len(q)-4:]
+		}
+	}
+	return out
 }
 
 // ---- wallets
@@ -652,7 +699,8 @@ func (s *Server) walletDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	cmpRows, cmpSum := compare.Build(cmpTrades, ps, toks, fees, now)
 	writeJSON(w, 200, map[string]any{"wallet": wl, "scores": mine, "score_history": history, "equity": curves,
-		"trades": rows, "positions": ps, "rotations": myRots, "compare": cmpRows, "compare_summary": cmpSum})
+		"trades": rows, "positions": ps, "rotations": myRots, "compare": cmpRows, "compare_summary": cmpSum,
+		"priced_in": s.pricedIn(ctx, append(trades, cmpTrades...), mints)})
 }
 
 func thin(s []model.Score, n int) []model.Score {
@@ -689,7 +737,14 @@ func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.attachSim(ctx, lf)
-	writeJSON(w, 200, map[string]any{"target_trades": tt, "sim_trades": st, "live_fills": lf})
+	var mints []string
+	for _, t := range tt {
+		mints = append(mints, t.Mint)
+	}
+	for _, t := range st {
+		mints = append(mints, t.Mint)
+	}
+	writeJSON(w, 200, map[string]any{"target_trades": tt, "sim_trades": st, "live_fills": lf, "priced_in": s.pricedIn(ctx, tt, mints)})
 }
 
 func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
@@ -712,12 +767,17 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 		model.DiscoveryHit
 		WalletStatus string `json:"wallet_status"`
 	}
+	var mints []string
 	rows := make([]hitRow, 0, len(hits))
 	for _, h := range hits {
+		mints = append(mints, h.Mint)
 		rows = append(rows, hitRow{h, status[h.Wallet]})
 	}
 	toks, _ := s.Store.ListTokens(ctx, s.Cfg.DiscoveryMult, false)
-	writeJSON(w, 200, map[string]any{"hits": rows, "candidates": cands, "tokens_5x": toks})
+	for _, t := range toks {
+		mints = append(mints, t.Mint)
+	}
+	writeJSON(w, 200, map[string]any{"hits": rows, "candidates": cands, "tokens_5x": toks, "priced_in": s.pricedIn(ctx, nil, mints)})
 }
 
 func (s *Server) rotations(w http.ResponseWriter, r *http.Request) {
@@ -825,9 +885,10 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 	fees := sim.FeesFrom(s.Cfg)
 	var mints []string
 	for _, p := range pos {
-		if p.Status == model.PosOpen {
-			mints = append(mints, p.Mint)
-		}
+		mints = append(mints, p.Mint)
+	}
+	for _, f := range fills {
+		mints = append(mints, f.Mint)
 	}
 	toks, err := s.tokens(ctx, mints)
 	if err != nil {
@@ -850,12 +911,8 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Same day as the executor's daily loss limit and the alerts (ALERT_TZ midnight).
-	loc, err := time.LoadLocation(s.Cfg.AlertTZ)
-	if err != nil {
-		loc = time.UTC
-	}
-	lt := now.In(loc)
-	day := time.Date(lt.Year(), lt.Month(), lt.Day(), 0, 0, 0, 0, loc)
+	loc := s.loc()
+	day := midnight(dayOf(now, loc), loc)
 	var dayPnl, gapSum float64
 	gapN := 0
 	for _, p := range pos {
@@ -887,6 +944,7 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 		"max_open_positions": s.Cfg.MaxOpenPositions, "stop_loss_pct": s.Cfg.StopLossPct, "size_usd": s.Cfg.ExecSizeUSD,
 		// positive = worse than simulated
 		"avg_gap_vs_sim_pct": avgGap, "gap_samples": gapN,
+		"priced_in": s.pricedIn(ctx, nil, mints),
 	})
 }
 

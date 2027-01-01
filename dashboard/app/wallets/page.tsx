@@ -2,10 +2,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Confirm, Freshness, Notice, useStale } from "@/app/executor/parts";
-import { Col, Seg, Table } from "@/components/ui";
+import { Col, Seg, StatusBadge, Table } from "@/components/ui";
 import { CompareSummary, Score, Wallet, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, short, spct, ssol, usd } from "@/lib/format";
-import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
+import { STATUS_HELP, help } from "@/lib/glossary";
 import { MakeLive } from "./MakeLive";
 import { LAST, PROOF_COPIES, VERDICT, copyOnly, copyRank, copyTone, missing, noHistory, scoreParts, verdictCounts, verdictWhy } from "./score";
 import { useWalletActions } from "./useWalletActions";
@@ -91,14 +91,14 @@ export default function WalletsPage() {
           </span>
         );
       } },
-    { key: "t24", label: "Trades 24h", help: "How many trades they made in the last 24 hours. Not every trade becomes a copy: we copy only the first buy of each token, and skip tokens priced in another coin.", num: true, sort: (r) => r.trades_24h ?? 0, render: (r) => r.trades_24h ?? 0 },
+    { key: "t24", label: "Trades 24h", help: "How many trades they made in the last 24 hours. Not every trade becomes a copy: we copy only the first buy of each token.", num: true, sort: (r) => r.trades_24h ?? 0, render: (r) => r.trades_24h ?? 0 },
     { key: "hold", label: "Their typical hold", help: help("hold"), num: true, sort: (r) => r.compare?.hold_median_s ?? -1,
       render: (r) => (r.compare?.hold_median_s ? dur(r.compare.hold_median_s) : <span className="muted">-</span>) },
     { key: "win", label: "Won (closed)", help: `${help("winRate")} Open copies don't count until they're sold.`, num: true, sort: (r) => sc(r)?.win_rate ?? 0,
       render: (r) => sc(r)?.closed ? <span title={`${Math.round((sc(r)!.win_rate) * sc(r)!.closed)} of ${sc(r)!.closed} closed copies made money`}>{pct(sc(r)?.win_rate, 0)} <span className="muted">of {sc(r)!.closed}</span></span> : <span className="muted">-</span> },
     { key: "status", label: "Status", sort: (r) => (r.status === "live" ? 0 : r.status === "dropped" ? 2 : 1),
       render: (r) => <span className="row nowrap">
-        <span className={`badge ${r.status === "paused" ? "bench" : r.status}`} title={`${STATUS_HELP[r.status] ?? ""}${r.reason ? `\n\nLast change: ${r.reason}` : ""}`}>{STATUS_LABEL[r.status] ?? r.status}</span>
+        <StatusBadge status={r.status} title={`${STATUS_HELP[r.status] ?? ""}${r.reason ? `\n\nLast change: ${r.reason}` : ""}`} />
         {r.quiet && <span className="badge" title={help("lowData")}>low-data feed</span>}
       </span> },
     { key: "dd", label: "Max drawdown", help: help("drawdown"), num: true, sort: (r) => sc(r)?.max_drawdown ?? 0, render: (r) => pct(sc(r)?.max_drawdown) },
