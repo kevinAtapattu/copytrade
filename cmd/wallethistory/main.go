@@ -28,8 +28,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"copytrade/internal/config"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
+	"copytrade/internal/store"
 	"copytrade/internal/wallethistory"
 )
 
@@ -88,7 +91,13 @@ func main() {
 	rpc := solana.NewRPC(c.SolanaRPCURL)
 	rpc.RPS = *rps
 	rpc.Client.Transport = budget
-	scan := &wallethistory.Scanner{Chain: rpc, MaxPages: *maxPages}
+	pg, err := store.OpenPostgres(ctx, c.DatabaseURL)
+	if err != nil {
+		log.Fatal("database connection failed, check DATABASE_URL")
+	}
+	defer pg.Close()
+	scan := &wallethistory.Scanner{Chain: rpc, MaxPages: *maxPages,
+		Quotes: quote.New(ctx, jupiter.NewJupiter(c.JupiterURL), pg)}
 	limit, unit := *maxCalls, "RPC calls"
 	if *bulk {
 		limit, unit = *maxCredits, "credits"

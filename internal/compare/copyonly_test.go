@@ -42,6 +42,8 @@ func TestCopyOnlyVerdicts(t *testing.T) {
 	launched := flips(20, time.Hour, flat(2))
 	for i := 0; i < len(launched); i += 2 {
 		launched[i].VSol, launched[i].VTokens = 31, curve.InitialVirtualSol*curve.InitialVirtualTokens/31
+		got := curve.InitialVirtualTokens - launched[i].VTokens
+		launched[i].TokenAmount, launched[i].NewTokenBalance, launched[i+1].TokenAmount = got, got, got
 	}
 	for name, c := range map[string]struct {
 		ts   []model.Trade

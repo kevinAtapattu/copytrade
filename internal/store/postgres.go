@@ -199,10 +199,10 @@ func (p *Postgres) ListRotations(ctx context.Context, limit int) ([]model.Rotati
 
 func (p *Postgres) InsertTokenTrade(ctx context.Context, t model.Trade) (bool, error) {
 	tag, err := p.pool.Exec(ctx, `INSERT INTO token_trades (signature, trader, mint, side, sol_amount, token_amount,
-		new_token_balance, v_sol, v_tokens, market_cap_sol, pool, bonding_curve_key, received_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`,
+		new_token_balance, v_sol, v_tokens, market_cap_sol, pool, bonding_curve_key, received_at, quote_mint)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING`,
 		t.Signature, t.Trader, t.Mint, t.Side, t.SolAmount, t.TokenAmount, t.NewTokenBalance, t.VSol, t.VTokens,
-		t.MarketCapSol, t.Pool, t.BondingCurveKey, t.ReceivedAt)
+		t.MarketCapSol, t.Pool, t.BondingCurveKey, t.ReceivedAt, t.QuoteMint)
 	if err != nil {
 		return false, err
 	}
@@ -211,10 +211,10 @@ func (p *Postgres) InsertTokenTrade(ctx context.Context, t model.Trade) (bool, e
 
 func (p *Postgres) InsertTargetTrade(ctx context.Context, t model.Trade) (bool, error) {
 	tag, err := p.pool.Exec(ctx, `INSERT INTO target_trades (signature, wallet, mint, side, sol_amount, token_amount,
-		new_token_balance, price, v_sol, v_tokens, pool, received_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
+		new_token_balance, price, v_sol, v_tokens, pool, received_at, quote_mint)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`,
 		t.Signature, t.Trader, t.Mint, t.Side, t.SolAmount, t.TokenAmount, t.NewTokenBalance, t.Price(), t.VSol, t.VTokens,
-		t.Pool, t.ReceivedAt)
+		t.Pool, t.ReceivedAt, t.QuoteMint)
 	if err != nil {
 		return false, err
 	}
@@ -253,7 +253,7 @@ func tradeWhere(f TradeFilter, walletCol string) (string, []any) {
 func (p *Postgres) ListTargetTrades(ctx context.Context, f TradeFilter) ([]model.Trade, error) {
 	where, args := tradeWhere(f, "wallet")
 	rows, err := p.pool.Query(ctx, `SELECT signature, wallet, mint, side, sol_amount, token_amount, new_token_balance,
-		v_sol, v_tokens, pool, received_at FROM target_trades`+where, args...)
+		v_sol, v_tokens, pool, received_at, quote_mint FROM target_trades`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +262,7 @@ func (p *Postgres) ListTargetTrades(ctx context.Context, f TradeFilter) ([]model
 
 func (p *Postgres) ListHistoryTrades(ctx context.Context, wallet string) ([]model.Trade, error) {
 	rows, err := p.pool.Query(ctx, `SELECT signature, wallet, mint, side, sol_amount, token_amount, new_token_balance,
- v_sol, v_tokens, pool, received_at FROM history_trades WHERE wallet=$1 ORDER BY received_at, signature`, wallet)
+ v_sol, v_tokens, pool, received_at, quote_mint FROM history_trades WHERE wallet=$1 ORDER BY received_at, signature`, wallet)
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +275,7 @@ func scanTargetTrades(rows pgx.Rows) ([]model.Trade, error) {
 	for rows.Next() {
 		var t model.Trade
 		if err := rows.Scan(&t.Signature, &t.Trader, &t.Mint, &t.Side, &t.SolAmount, &t.TokenAmount, &t.NewTokenBalance,
-			&t.VSol, &t.VTokens, &t.Pool, &t.ReceivedAt); err != nil {
+			&t.VSol, &t.VTokens, &t.Pool, &t.ReceivedAt, &t.QuoteMint); err != nil {
 			return nil, err
 		}
 		t.IsTarget = true
@@ -287,7 +287,7 @@ func scanTargetTrades(rows pgx.Rows) ([]model.Trade, error) {
 func (p *Postgres) ListTokenTrades(ctx context.Context, f TradeFilter) ([]model.Trade, error) {
 	where, args := tradeWhere(f, "trader")
 	rows, err := p.pool.Query(ctx, `SELECT signature, trader, mint, side, sol_amount, token_amount, new_token_balance,
-		v_sol, v_tokens, market_cap_sol, pool, bonding_curve_key, received_at FROM token_trades`+where, args...)
+		v_sol, v_tokens, market_cap_sol, pool, bonding_curve_key, received_at, quote_mint FROM token_trades`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +296,7 @@ func (p *Postgres) ListTokenTrades(ctx context.Context, f TradeFilter) ([]model.
 	for rows.Next() {
 		var t model.Trade
 		if err := rows.Scan(&t.Signature, &t.Trader, &t.Mint, &t.Side, &t.SolAmount, &t.TokenAmount, &t.NewTokenBalance,
-			&t.VSol, &t.VTokens, &t.MarketCapSol, &t.Pool, &t.BondingCurveKey, &t.ReceivedAt); err != nil {
+			&t.VSol, &t.VTokens, &t.MarketCapSol, &t.Pool, &t.BondingCurveKey, &t.ReceivedAt, &t.QuoteMint); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -312,12 +312,12 @@ func (p *Postgres) CountTokenTradesSince(ctx context.Context, since time.Time) (
 
 // ---- tokens
 
-const tokenCols = `mint, first_seen, first_price, max_price, last_price, v_sol, v_tokens, pool, last_trade_at, migrated, discovered, bonding_curve_key`
+const tokenCols = `mint, first_seen, first_price, max_price, last_price, v_sol, v_tokens, pool, last_trade_at, migrated, discovered, bonding_curve_key, quote_mint`
 
 func scanToken(r pgx.Row) (model.Token, error) {
 	var t model.Token
 	err := r.Scan(&t.Mint, &t.FirstSeen, &t.FirstPrice, &t.MaxPrice, &t.LastPrice, &t.VSol, &t.VTokens, &t.Pool,
-		&t.LastTradeAt, &t.Migrated, &t.Discovered, &t.CurveKey)
+		&t.LastTradeAt, &t.Migrated, &t.Discovered, &t.CurveKey, &t.QuoteMint)
 	return t, err
 }
 
@@ -333,11 +333,12 @@ func (p *Postgres) UpsertTokenFromTrade(ctx context.Context, t model.Trade) erro
 		return err
 	}
 	n := ApplyTradeToToken(cur, exists, t)
-	_, err = tx.Exec(ctx, `INSERT INTO tokens (`+tokenCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+	_, err = tx.Exec(ctx, `INSERT INTO tokens (`+tokenCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		ON CONFLICT (mint) DO UPDATE SET first_price=EXCLUDED.first_price, max_price=EXCLUDED.max_price,
 		last_price=EXCLUDED.last_price, v_sol=EXCLUDED.v_sol, v_tokens=EXCLUDED.v_tokens, pool=EXCLUDED.pool,
-		last_trade_at=EXCLUDED.last_trade_at, migrated=EXCLUDED.migrated, bonding_curve_key=EXCLUDED.bonding_curve_key`,
-		n.Mint, n.FirstSeen, n.FirstPrice, n.MaxPrice, n.LastPrice, n.VSol, n.VTokens, n.Pool, n.LastTradeAt, n.Migrated, n.Discovered, n.CurveKey)
+		last_trade_at=EXCLUDED.last_trade_at, migrated=EXCLUDED.migrated, bonding_curve_key=EXCLUDED.bonding_curve_key,
+		quote_mint=EXCLUDED.quote_mint`,
+		n.Mint, n.FirstSeen, n.FirstPrice, n.MaxPrice, n.LastPrice, n.VSol, n.VTokens, n.Pool, n.LastTradeAt, n.Migrated, n.Discovered, n.CurveKey, n.QuoteMint)
 	if err != nil {
 		return err
 	}
@@ -346,11 +347,11 @@ func (p *Postgres) UpsertTokenFromTrade(ctx context.Context, t model.Trade) erro
 
 func (p *Postgres) SeedMigratedToken(ctx context.Context, t model.Token) (bool, error) {
 	var inserted bool
-	err := p.pool.QueryRow(ctx, `INSERT INTO tokens (`+tokenCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,false,$10)
+	err := p.pool.QueryRow(ctx, `INSERT INTO tokens (`+tokenCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,false,$10,$11)
 		ON CONFLICT (mint) DO UPDATE SET migrated=true, max_price=GREATEST(tokens.max_price, EXCLUDED.max_price),
 		bonding_curve_key=CASE WHEN tokens.bonding_curve_key='' THEN EXCLUDED.bonding_curve_key ELSE tokens.bonding_curve_key END
 		RETURNING (xmax = 0)`,
-		t.Mint, t.FirstSeen, t.FirstPrice, t.MaxPrice, t.LastPrice, t.VSol, t.VTokens, t.Pool, t.LastTradeAt, t.CurveKey).Scan(&inserted)
+		t.Mint, t.FirstSeen, t.FirstPrice, t.MaxPrice, t.LastPrice, t.VSol, t.VTokens, t.Pool, t.LastTradeAt, t.CurveKey, t.QuoteMint).Scan(&inserted)
 	return inserted, err
 }
 
@@ -780,4 +781,18 @@ func (p *Postgres) LatestCoverage(ctx context.Context, wallet string) (*HistoryC
 		return nil, err
 	}
 	return &c, nil
+}
+
+func (p *Postgres) SaveQuoteToken(ctx context.Context, q model.QuoteToken) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO quote_tokens (mint, symbol, rate, at) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (mint) DO UPDATE SET symbol=EXCLUDED.symbol, rate=EXCLUDED.rate, at=EXCLUDED.at`, q.Mint, q.Symbol, q.Rate, q.At)
+	return err
+}
+
+func (p *Postgres) ListQuoteTokens(ctx context.Context) ([]model.QuoteToken, error) {
+	rows, err := p.pool.Query(ctx, `SELECT mint, symbol, rate, at FROM quote_tokens`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.QuoteToken])
 }

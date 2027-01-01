@@ -18,10 +18,6 @@ const (
 	driftMinClosed = 10 // closed copies on each side
 	driftMinDays   = 5  // trading days on each side
 
-	nonsolMinCoins = 5    // coins bought on each side
-	nonsolShare    = 0.5  // recent share of coins not priced in SOL...
-	nonsolRise     = 0.25 // ...and how far it must have risen
-
 	liveWindow  = 14 * 24 * time.Hour // real copies judged while live, same as the executor
 	benchWindow = 90 * 24 * time.Hour // and how long a losing real record keeps a bench wallet out
 )
@@ -31,13 +27,6 @@ const (
 func drift(ctx context.Context, st store.Store, w model.Wallet, book score.Book, c config.Config, now time.Time) (string, error) {
 	split, start := now.Add(-driftRecent), now.AddDate(0, 0, -30)
 	if why := roiDrift(book.Between(c.RotationDelayS, split, now), book.Between(c.RotationDelayS, start, split.Add(-1)), c.CopySizeUSD); why != "" {
-		return why, nil
-	}
-	trades, err := st.ListTargetTrades(ctx, store.TradeFilter{Wallet: w.Address, Since: start})
-	if err != nil {
-		return "", err
-	}
-	if why := nonsolDrift(trades, split); why != "" {
 		return why, nil
 	}
 	since := now.Add(-benchWindow)
@@ -75,40 +64,6 @@ func closedIn(b score.Book) int {
 		}
 	}
 	return n
-}
-
-// nonsolDrift: the wallet moved to coins we can't copy, so its SOL score covers less
-// of what it does. Counts coins, not buys, so adding to one bag is not a trend.
-func nonsolDrift(trades []model.Trade, split time.Time) string {
-	recent, prior := map[string]bool{}, map[string]bool{} // mint -> bought off SOL
-	for _, t := range trades {
-		if t.Side != model.SideBuy {
-			continue
-		}
-		m := prior
-		if !t.ReceivedAt.Before(split) {
-			m = recent
-		}
-		m[t.Mint] = m[t.Mint] || !model.Priced(t.Pool)
-	}
-	if len(recent) < nonsolMinCoins || len(prior) < nonsolMinCoins {
-		return ""
-	}
-	r, p := share(recent), share(prior)
-	if r < nonsolShare || r-p < nonsolRise {
-		return ""
-	}
-	return fmt.Sprintf("%.0f%% of coins bought in the last 7d are not priced in SOL, %.0f%% before", r*100, p*100)
-}
-
-func share(m map[string]bool) float64 {
-	n := 0
-	for _, off := range m {
-		if off {
-			n++
-		}
-	}
-	return float64(n) / float64(len(m))
 }
 
 // liveLoss: real copies lost money, whatever the paper ones say.

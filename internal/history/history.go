@@ -18,6 +18,7 @@ import (
 
 	"copytrade/internal/curve"
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
 )
 
@@ -37,7 +38,7 @@ type Event struct {
 	VSol        float64
 	VTokens     float64
 	// Quote fields, from the extended event (2026). On curves priced in another
-	// token (pool "nonsol") SolAmount and VSol are 0 and the trade's size is here.
+	// token SolAmount and VSol are 0 and the trade's size is here.
 	// QuoteAmount and VQuote are raw quote-token units / 1e9, whatever the quote
 	// token's real decimals: the same scale as pumpswap.Event.Quote, so a coin's
 	// curve and PumpSwap trades compare. On SOL curves they equal SolAmount/VSol
@@ -45,6 +46,24 @@ type Event struct {
 	QuoteMint   string
 	QuoteAmount float64
 	VQuote      float64
+}
+
+// Trade is the event as a curve trade. A coin priced in another token has its QuoteMint
+// set and amounts in that token: turn them into SOL with quote.InSOL.
+func (e Event) Trade(sig string, at time.Time) model.Trade {
+	t := model.Trade{Signature: sig, Mint: e.Mint, Trader: e.User, Side: model.SideSell, SolAmount: e.SolAmount,
+		TokenAmount: e.TokenAmount, VSol: e.VSol, VTokens: e.VTokens, Pool: "pump", ReceivedAt: at}
+	if e.IsBuy {
+		t.Side = model.SideBuy
+	}
+	if e.QuoteMint != "" {
+		t.QuoteMint, t.SolAmount, t.VSol = e.QuoteMint, e.QuoteAmount, e.VQuote
+	}
+	if t.VSol <= 0 || t.VTokens <= 0 {
+		t.Pool = model.PoolUnpriced // an older event without the quote fields
+	}
+	t.MarketCapSol = t.Price() * 1e9
+	return t
 }
 
 const eventLen = 32 + 8 + 8 + 1 + 32 + 8 + 8 + 8 // fields we read; newer versions append more
@@ -185,8 +204,9 @@ func ProgramLogData(logs []string, program string) [][]byte {
 // Fetcher pulls a token's earliest trades from its bonding curve's history.
 type Fetcher struct {
 	RPC      *solana.RPC
-	MaxPages int // getSignaturesForAddress pages of 1000 to walk back (cost: 1 call each)
-	MaxTx    int // earliest transactions to decode (cost: 1 call each)
+	MaxPages int          // getSignaturesForAddress pages of 1000 to walk back (cost: 1 call each)
+	MaxTx    int          // earliest transactions to decode (cost: 1 call each)
+	Quotes   quote.Source // prices coins that trade in another token than SOL
 }
 
 // TokenTrades returns up to MaxTx of the token's earliest trades, oldest first.
@@ -239,7 +259,10 @@ func (f Fetcher) TokenTrades(ctx context.Context, tok model.Token) ([]model.Trad
 		if tx.Failed {
 			continue
 		}
-		trades = append(trades, ToTrades(tx, tok.Mint, key)...)
+		for _, t := range ToTrades(tx, tok.Mint, key) {
+			quote.InSOL(ctx, f.Quotes, &t)
+			trades = append(trades, t)
+		}
 	}
 	return trades, nil
 }
@@ -251,19 +274,13 @@ func ToTrades(tx solana.TxEvents, mint, curveKey string) []model.Trade {
 		if ev.Mint != mint {
 			continue
 		}
-		side := model.SideSell
-		if ev.IsBuy {
-			side = model.SideBuy
-		}
 		at := tx.BlockTime
 		if ev.Timestamp > 0 {
 			at = timeUnix(ev.Timestamp)
 		}
-		out = append(out, model.Trade{
-			Signature: fmt.Sprintf("%s#%d", tx.Signature, i), Mint: mint, Trader: ev.User, Side: side,
-			SolAmount: ev.SolAmount, TokenAmount: ev.TokenAmount, VSol: ev.VSol, VTokens: ev.VTokens,
-			Pool: "pump", BondingCurveKey: curveKey, ReceivedAt: at,
-		})
+		t := ev.Trade(fmt.Sprintf("%s#%d", tx.Signature, i), at)
+		t.BondingCurveKey = curveKey
+		out = append(out, t)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ReceivedAt.Before(out[j].ReceivedAt) })
 	return out

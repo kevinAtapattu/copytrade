@@ -1,4 +1,5 @@
-package nonsolsim
+// Package jupiter prices and finds swaps with Jupiter's free API.
+package jupiter
 
 import (
 	"context"
@@ -13,9 +14,6 @@ import (
 	"sync"
 	"time"
 )
-
-// WSOL is wrapped SOL, Jupiter's mint for SOL.
-const WSOL = "So11111111111111111111111111111111111111112"
 
 // Quote is what a swap of InAmount would give.
 type Quote struct {
@@ -148,4 +146,38 @@ func ReasonOf(err error) string {
 		return nr.Code
 	}
 	return "QUOTE_FAILED"
+}
+
+// Symbol is the short name of a token, like NVDAx. "" if Jupiter doesn't know it.
+func (j *Jupiter) Symbol(ctx context.Context, mint string) (string, error) {
+	u, err := url.Parse(j.Base)
+	if err != nil {
+		return "", err
+	}
+	u.Path, u.RawQuery = "/tokens/v2/search", url.Values{"query": {mint}}.Encode()
+	if err := j.wait(ctx); err != nil {
+		return "", err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	resp, err := j.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var found []struct {
+		ID     string `json:"id"`
+		Symbol string `json:"symbol"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("jupiter tokens: %s", resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&found); err != nil {
+		return "", err
+	}
+	for _, t := range found {
+		if t.ID == mint {
+			return t.Symbol, nil
+		}
+	}
+	return "", nil
 }

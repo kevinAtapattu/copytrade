@@ -20,6 +20,7 @@ import (
 
 	"copytrade/internal/compare"
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
 	"copytrade/internal/wallethistory"
 )
@@ -218,6 +219,7 @@ type screener struct {
 	perWallet int
 	params    func(wallet string) compare.CopyOnlyParams
 	base      http.RoundTripper
+	quotes    quote.Source
 	purse     *purse
 }
 
@@ -265,7 +267,7 @@ func (s *screener) scan(ctx context.Context, wallet string, r *record, n int, pa
 	rpc.Client.Timeout = 2 * time.Minute // as cmd/wallethistory: pages are many MB
 	b := wallethistory.Bulk{RPC: rpc, Budget: budget, TransfersOnly: true,
 		// Credits are the limit, not pages.
-		Scanner: &wallethistory.Scanner{Chain: rpc, MaxPages: 1 << 30, Save: func(_ string, ts []model.Trade) error {
+		Scanner: &wallethistory.Scanner{Chain: rpc, Quotes: s.quotes, MaxPages: 1 << 30, Save: func(_ string, ts []model.Trade) error {
 			r.Trades = append(r.Trades, ts...)
 			return nil
 		}},
@@ -396,8 +398,8 @@ func rank(rows []row) {
 const workers = 6 // wallets scanned at once: big pages take seconds to arrive
 
 // Run screens cands and writes the ranking to out. It returns the credits spent.
-func Run(ctx context.Context, url string, cands []candidate, dir, out string, maxCredits, perWallet int, rps float64, params func(string) compare.CopyOnlyParams) (int, error) {
-	s := &screener{dir: dir, url: url, perWallet: perWallet, params: params,
+func Run(ctx context.Context, url string, cands []candidate, dir, out string, maxCredits, perWallet int, rps float64, quotes quote.Source, params func(string) compare.CopyOnlyParams) (int, error) {
+	s := &screener{dir: dir, url: url, perWallet: perWallet, quotes: quotes, params: params,
 		base: &pacer{http.DefaultTransport, time.NewTicker(time.Duration(float64(time.Second) / rps))}, purse: newPurse(maxCredits)}
 	rows, errs := make([]row, len(cands)), make([]error, len(cands))
 	next := make(chan int)
@@ -429,13 +431,13 @@ func Run(ctx context.Context, url string, cands []candidate, dir, out string, ma
 
 // Wallet screens one address for at most credits. dropped says why it was not read to the
 // end, "" if it was or its credits ran out. An error means the chain could not be read.
-func Wallet(ctx context.Context, url, address string, credits int, base http.RoundTripper, p compare.CopyOnlyParams) (est model.CopyOnly, dropped string, spent int, err error) {
+func Wallet(ctx context.Context, url, address string, credits int, base http.RoundTripper, quotes quote.Source, p compare.CopyOnlyParams) (est model.CopyOnly, dropped string, spent int, err error) {
 	dir, err := os.MkdirTemp("", "screen")
 	if err != nil {
 		return est, "", 0, err
 	}
 	defer os.RemoveAll(dir)
-	s := &screener{dir: dir, url: url, perWallet: credits, base: base, purse: newPurse(credits),
+	s := &screener{dir: dir, url: url, perWallet: credits, base: base, quotes: quotes, purse: newPurse(credits),
 		params: func(string) compare.CopyOnlyParams { return p }}
 	r, err := s.wallet(ctx, candidate{Address: address})
 	spent = credits - s.purse.left

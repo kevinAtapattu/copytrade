@@ -30,6 +30,8 @@ import (
 	"copytrade/internal/compare"
 	"copytrade/internal/config"
 	"copytrade/internal/jobs"
+	"copytrade/internal/jupiter"
+	"copytrade/internal/quote"
 	"copytrade/internal/screen"
 	"copytrade/internal/store"
 )
@@ -55,22 +57,25 @@ func main() {
 	c := config.Load()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	params, err := costs(ctx, c, *premium)
+	rates := store.NewMemory() // the database is only read
+	params, err := costs(ctx, c, *premium, rates)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	fmt.Printf("%d candidates, at most %d credits, %d per wallet, premium %.1f%% for wallets we never copied\n",
 		len(cands), *maxCredits, *walletCredits, params("").Premium*100)
-	spent, err := screen.Run(ctx, c.SolanaRPCURL, cands, *dir, *out, *maxCredits, *walletCredits, *rps, params)
+	spent, err := screen.Run(ctx, c.SolanaRPCURL, cands, *dir, *out, *maxCredits, *walletCredits, *rps,
+		quote.New(ctx, jupiter.NewJupiter(c.JupiterURL), rates), params)
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("%d credits spent, ranking in %s\n", spent, *out)
 }
 
-// costs is what a copy costs us by wallet, measured as the scorer does.
-func costs(ctx context.Context, c config.Config, premium float64) (func(string) compare.CopyOnlyParams, error) {
+// costs is what a copy costs us by wallet, measured as the scorer does. It copies the
+// stored rates of quote tokens to rates.
+func costs(ctx context.Context, c config.Config, premium float64, rates *store.Memory) (func(string) compare.CopyOnlyParams, error) {
 	if premium >= 0 {
 		params, err := jobs.CopyParams(ctx, store.NewMemory(), c, time.Now())
 		return func(w string) compare.CopyOnlyParams {
@@ -93,5 +98,12 @@ func costs(ctx context.Context, c config.Config, premium float64) (func(string) 
 		return nil, errors.New("database connection failed: check DATABASE_URL, or pass -premium")
 	}
 	defer pg.Close()
+	qs, err := pg.ListQuoteTokens(dbCtx)
+	if err != nil {
+		return nil, errors.New("reading quote_tokens failed: run cmd/migrate")
+	}
+	for _, q := range qs {
+		_ = rates.SaveQuoteToken(ctx, q)
+	}
 	return jobs.CopyParams(dbCtx, pg, c, time.Now())
 }

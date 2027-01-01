@@ -43,9 +43,7 @@ type Server struct {
 	Wallet func(ctx context.Context) (addr string, sol float64, err error)
 	// SolUSD, if set, is the current SOL price.
 	SolUSD func() float64
-	// NonsolCopies, if set, lists our paper copies on other coins (newest first).
-	NonsolCopies func(ctx context.Context, limit int) ([]model.NonsolCopy, error)
-	hub          *hub
+	hub    *hub
 
 	walletMu  sync.Mutex
 	walletAt  time.Time
@@ -69,8 +67,6 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/overview", s.overview)
 	m.HandleFunc("GET /api/calendar", s.calendar)
 	m.HandleFunc("GET /api/history", s.history)
-	m.HandleFunc("GET /api/other-coins", s.otherCoins)
-	m.HandleFunc("GET /api/other-coins/copies", s.nonsolCopies)
 	m.HandleFunc("GET /api/wallets", s.wallets)
 	m.HandleFunc("POST /api/wallets", s.addWallet)
 	m.HandleFunc("GET /api/wallets/{addr}", s.walletDetail)
@@ -142,7 +138,7 @@ func value(p model.SimPosition, tok *model.Token, fees curve.Fees, now time.Time
 	if p.TokensHeld <= 0 { // nothing left to price
 		return o, mark{PnlUSD: &o.PnlUSD}
 	}
-	if tok == nil || !(curve.State{VSol: tok.VSol, VTokens: tok.VTokens}).Valid() {
+	if tok == nil || !tok.State().Valid() {
 		o.PnlUSD = 0
 		return o, mark{}
 	}
@@ -850,7 +846,7 @@ func (s *Server) executor(w http.ResponseWriter, r *http.Request) {
 		_, rows[i].mark = value(liveAsSim(p), tok, fees, now)
 		marks.add(rows[i].mark)
 		if tok != nil && tok.VTokens > 0 {
-			openSpot += (p.ProceedsSol + curve.State{VSol: tok.VSol, VTokens: tok.VTokens}.Price()*p.TokensHeld - p.CostSol) * p.SolUSD
+			openSpot += (p.ProceedsSol + tok.State().Price()*p.TokensHeld - p.CostSol) * p.SolUSD
 		}
 	}
 	// Same day as the executor's daily loss limit and the alerts (ALERT_TZ midnight).

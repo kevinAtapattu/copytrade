@@ -24,7 +24,7 @@ import (
 
 const (
 	Program = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
-	WSOL    = "So11111111111111111111111111111111111111112"
+	WSOL    = solana.WSOL
 	// TokenDecimals: pump.fun tokens use 6 decimals; SOL uses 9.
 	tokenUnit = 1e6
 	solUnit   = 1e9
@@ -42,7 +42,8 @@ func disc(name string) string {
 	return string(h[:8])
 }
 
-// Event is one PumpSwap trade. Amounts are UI units (tokens, SOL).
+// Event is one PumpSwap trade. Amounts are UI units (tokens, SOL). In a pool priced in
+// another token, what is called SOL here is raw units of that token / 1e9.
 type Event struct {
 	Pool, User string
 	IsBuy      bool
@@ -174,8 +175,12 @@ func ParsePool(d []byte) (Pool, error) {
 	return p, nil
 }
 
-// SOLQuoted reports whether our SOL math can price this pool.
-func (p Pool) SOLQuoted() bool { return p.QuoteMint == WSOL && p.BaseMint != WSOL }
+// Canonical reports whether addr is the pool pump.fun made when the coin graduated.
+// Others are mostly hops in a multi-pool swap, not trades of the coin.
+func (p Pool) Canonical(addr string) bool {
+	a, err := DerivePool(p.BaseMint, p.QuoteMint)
+	return err == nil && a == addr
+}
 
 // State prices the pool from its two vault token accounts.
 func (p Pool) State(baseVault, quoteVault []byte) (curve.State, error) {
@@ -195,10 +200,11 @@ func tokenAmount(d []byte) (uint64, error) {
 	return binary.LittleEndian.Uint64(d[64:]), nil
 }
 
-// DerivePool is the canonical pool pump.fun creates when mint graduates:
+// DerivePool is the canonical pool pump.fun creates when mint, priced in quoteMint ("" is
+// SOL), graduates:
 // creator = pump PDA ["pool-authority", mint]; pool = PumpSwap PDA
-// ["pool", u16 index 0, creator, mint, WSOL].
-func DerivePool(mint string) (string, error) {
+// ["pool", u16 index 0, creator, mint, quote mint].
+func DerivePool(mint, quoteMint string) (string, error) {
 	m, err := base58.Decode(mint)
 	if err != nil || len(m) != 32 {
 		return "", errors.New("bad mint address")
@@ -207,8 +213,14 @@ func DerivePool(mint string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	wsol, _ := base58.Decode(WSOL)
-	pool, err := curve.FindPDA([][]byte{[]byte("pool"), {0, 0}, auth, m, wsol}, Program)
+	if quoteMint == "" {
+		quoteMint = WSOL
+	}
+	q, err := base58.Decode(quoteMint)
+	if err != nil || len(q) != 32 {
+		return "", errors.New("bad quote mint address")
+	}
+	pool, err := curve.FindPDA([][]byte{[]byte("pool"), {0, 0}, auth, m, q}, Program)
 	if err != nil {
 		return "", err
 	}

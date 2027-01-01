@@ -19,6 +19,7 @@ import (
 	"copytrade/internal/history"
 	"copytrade/internal/model"
 	"copytrade/internal/pumpswap"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
 )
 
@@ -41,6 +42,8 @@ type Helius struct {
 	// Chain fills in what logs don't carry: the wallet's token balance after the
 	// trade (needed to copy partial sells) and events from truncated logs.
 	Chain ChainReader
+	// Quotes prices coins that trade in another token than SOL. nil: they stay unpriced.
+	Quotes quote.Source
 	// DailyMB caps streamed data per UTC day; over it the stream pauses until midnight.
 	DailyMB float64
 	// WalletDailyMB caps one wallet's log data per UTC day; over it the wallet moves
@@ -507,7 +510,7 @@ func (h *Helius) convert(ctx context.Context, n note) []model.Trade {
 			amm = pumpswap.EventsFromTx(tx)
 		}
 	}
-	trades = joinTrades(trades, h.ammTrades(ctx, n.sig, n.wallet, amm, n.at))
+	trades = joinTrades(h.inSOL(ctx, trades), h.ammTrades(ctx, n.sig, n.wallet, amm, n.at))
 	return h.withBalances(ctx, trades)
 }
 
@@ -556,7 +559,7 @@ func (h *Helius) convertQuiet(ctx context.Context, n note) []model.Trade {
 // transaction, without balances (callers fill NewTokenBalance).
 func (h *Helius) TradesFromTx(ctx context.Context, sig, wallet string, tx solana.TxEvents, at time.Time) []model.Trade {
 	ts := tradesFromEvents(sig, wallet, history.EventsFromTx(tx), at)
-	return joinTrades(ts, h.ammTrades(ctx, sig, wallet, pumpswap.EventsFromTx(tx), at))
+	return joinTrades(h.inSOL(ctx, ts), h.ammTrades(ctx, sig, wallet, pumpswap.EventsFromTx(tx), at))
 }
 
 // joinTrades adds a tx's PumpSwap trades to its curve trades. A lone one of each
@@ -568,9 +571,15 @@ func joinTrades(curveTrades, amm []model.Trade) []model.Trade {
 	return append(curveTrades, amm...)
 }
 
-// ammTrades turns the wallet's PumpSwap events into trades on pool "pumpswap"
-// (or "nonsol" for pools not quoted in SOL). The mint and the pool's virtual SOL
-// reserve come from the pool account.
+func (h *Helius) inSOL(ctx context.Context, ts []model.Trade) []model.Trade {
+	for i := range ts {
+		quote.InSOL(ctx, h.Quotes, &ts[i])
+	}
+	return ts
+}
+
+// ammTrades turns the wallet's PumpSwap events into trades on pool "pumpswap". The
+// mints and the pool's virtual reserve come from the pool account.
 func (h *Helius) ammTrades(ctx context.Context, sig, wallet string, evs []pumpswap.Event, at time.Time) []model.Trade {
 	var mine []pumpswap.Event
 	for _, e := range evs {
@@ -585,20 +594,15 @@ func (h *Helius) ammTrades(ctx context.Context, sig, wallet string, evs []pumpsw
 			h.setErr("pumpswap pool lookup failed; dropped a trade")
 			continue
 		}
-		if canon, err := pumpswap.DerivePool(p.BaseMint); p.SOLQuoted() && (err != nil || canon != e.Pool) {
-			// Not a graduated token's own pool: usually a routing hop (USDC/SOL) in
-			// a multi-pool swap, which is not a trade of the token we care about.
+		if !p.Canonical(e.Pool) {
 			continue
 		}
 		st := e.After(p.VirtualQuote)
 		t := model.Trade{Signature: sig, Mint: p.BaseMint, Trader: wallet, Side: model.SideSell,
 			SolAmount: e.Quote, TokenAmount: e.Base, VSol: st.VSol, VTokens: st.VTokens,
-			MarketCapSol: st.Price() * 1e9, Pool: model.PoolPumpSwap, ReceivedAt: at.UTC()}
+			MarketCapSol: st.Price() * 1e9, Pool: model.PoolPumpSwap, ReceivedAt: at.UTC(), QuoteMint: p.QuoteMint}
 		if e.IsBuy {
 			t.Side = model.SideBuy
-		}
-		if !p.SOLQuoted() {
-			t.Pool = "nonsol"
 		}
 		if len(mine) > 1 {
 			t.Signature = fmt.Sprintf("%s#a%d", sig, i)
@@ -608,7 +612,7 @@ func (h *Helius) ammTrades(ctx context.Context, sig, wallet string, evs []pumpsw
 		}
 		out = append(out, t)
 	}
-	return out
+	return h.inSOL(ctx, out)
 }
 
 // pool returns a PumpSwap pool account, cached for 10 minutes (the virtual
@@ -728,12 +732,7 @@ func TradesFromLogs(sig, wallet string, logs []string, at time.Time) (trades []m
 	return tradesFromEvents(sig, wallet, evs, at), truncated
 }
 
-// CurveTradesFromTx decodes the wallet's bonding-curve trades from a fetched tx,
-// exactly as the stream does (no balances). Used by cmd/backfillquote.
-func CurveTradesFromTx(sig, wallet string, tx solana.TxEvents, at time.Time) []model.Trade {
-	return tradesFromEvents(sig, wallet, history.EventsFromTx(tx), at)
-}
-
+// tradesFromEvents leaves coins priced in another token in that token's units.
 func tradesFromEvents(sig, wallet string, evs []history.Event, at time.Time) []model.Trade {
 	var mine []history.Event
 	for _, e := range evs {
@@ -743,26 +742,9 @@ func tradesFromEvents(sig, wallet string, evs []history.Event, at time.Time) []m
 	}
 	var out []model.Trade
 	for i, e := range mine {
-		t := model.Trade{Signature: sig, Mint: e.Mint, Trader: wallet, Side: model.SideSell,
-			SolAmount: e.SolAmount, TokenAmount: e.TokenAmount, VSol: e.VSol, VTokens: e.VTokens,
-			Pool: "pump", ReceivedAt: at.UTC()}
+		t := e.Trade(sig, at.UTC())
 		if len(mine) > 1 {
 			t.Signature = fmt.Sprintf("%s#%d", sig, i)
-		}
-		if e.IsBuy {
-			t.Side = model.SideBuy
-		}
-		if e.VSol <= 0 || e.VTokens <= 0 {
-			// Curves quoted in another token report no SOL reserves; our SOL math can't price them.
-			t.Pool = "nonsol"
-			if e.QuoteMint != "" {
-				// The event's quote amount instead: raw quote-token units / 1e9, the
-				// same scale ammTrades records from pumpswap.Event.Quote. Not SOL;
-				// every SOL consumer skips pool "nonsol". VSol/VTokens stay 0.
-				t.SolAmount = e.QuoteAmount
-			}
-		} else {
-			t.MarketCapSol = e.VSol / e.VTokens * 1e9
 		}
 		if key, err := curve.DeriveBondingCurve(e.Mint); err == nil {
 			t.BondingCurveKey = key

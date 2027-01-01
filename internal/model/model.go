@@ -1,7 +1,11 @@
 // Package model holds the shared domain types passed between services.
 package model
 
-import "time"
+import (
+	"time"
+
+	"copytrade/internal/curve"
+)
 
 // Wallet statuses.
 const (
@@ -42,7 +46,8 @@ type Wallet struct {
 }
 
 // Trade is one pump.fun trade as seen on the stream. Reserves are the
-// virtual reserves of the bonding curve after the trade.
+// virtual reserves of the bonding curve after the trade. Everything named Sol is in
+// SOL, also on coins priced in another token (see QuoteMint).
 type Trade struct {
 	Signature       string    `json:"signature"`
 	Mint            string    `json:"mint"`
@@ -58,6 +63,16 @@ type Trade struct {
 	BondingCurveKey string    `json:"bonding_curve_key"`
 	ReceivedAt      time.Time `json:"received_at"`
 	IsTarget        bool      `json:"is_target"`
+	// QuoteMint is the token the coin is priced in, "" for SOL. Its amounts were turned
+	// into SOL when the trade was decoded (internal/quote).
+	QuoteMint string `json:"quote_mint,omitempty"`
+}
+
+// State is the curve or pool right after the trade.
+func (t Trade) State() curve.State { return state(t.VSol, t.VTokens, t.Pool, t.QuoteMint) }
+
+func state(vSol, vTokens float64, pool, quoteMint string) curve.State {
+	return curve.State{VSol: vSol, VTokens: vTokens, AMM: pool == PoolPumpSwap, Routed: quoteMint != ""}
 }
 
 // Price is SOL per token implied by the post-trade reserves.
@@ -82,13 +97,29 @@ type Token struct {
 	Migrated    bool      `json:"migrated"`
 	Discovered  bool      `json:"discovered"`
 	CurveKey    string    `json:"bonding_curve_key"`
+	QuoteMint   string    `json:"quote_mint,omitempty"` // as Trade.QuoteMint
+}
+
+// State is the token's last known curve or pool.
+func (t Token) State() curve.State { return state(t.VSol, t.VTokens, t.Pool, t.QuoteMint) }
+
+// QuoteToken is a token coins are priced in.
+type QuoteToken struct {
+	Mint   string    `json:"mint"`
+	Symbol string    `json:"symbol"`
+	Rate   float64   `json:"rate"` // SOL for 1e9 raw units
+	At     time.Time `json:"at"`
 }
 
 // PoolPumpSwap marks a trade or price on PumpSwap, the AMM pump.fun tokens move
 // to when they graduate. Priced like the curve (constant product), see curve.State.AMM.
 const PoolPumpSwap = "pumpswap"
 
-// Priced reports whether our SOL math can price trades on this pool.
+// PoolUnpriced marks a trade or price we can't turn into SOL: its amounts are in the
+// quote token's raw units / 1e9.
+const PoolUnpriced = "nonsol"
+
+// Priced reports whether trades on this pool have SOL prices.
 func Priced(pool string) bool { return pool == "" || pool == "pump" || pool == PoolPumpSwap }
 
 // SimTrade is one simulated copy fill.
@@ -302,38 +333,4 @@ type Event struct {
 	Service string    `json:"service"`
 	Message string    `json:"message"`
 	Data    any       `json:"data,omitempty"`
-}
-
-// NonsolCopy is a paper copy of a tracked wallet on a coin quoted in a token
-// other than SOL (pool "nonsol"), priced with Jupiter quotes (cmd/nonsolsim).
-// Kept in its own table, out of every SOL total.
-const (
-	NonsolOpen    = "open"
-	NonsolClosed  = "closed"
-	NonsolSkipped = "skipped"
-)
-
-type NonsolCopy struct {
-	ID           string     `json:"id"`
-	Wallet       string     `json:"wallet"`
-	Mint         string     `json:"mint"`
-	TheirSig     string     `json:"their_sig"`
-	TheirAt      time.Time  `json:"their_at"`  // their buy (when we received it)
-	OpenedAt     time.Time  `json:"opened_at"` // when our buy was quoted
-	ClosedAt     *time.Time `json:"closed_at,omitempty"`
-	Status       string     `json:"status"` // NonsolOpen | NonsolClosed | NonsolSkipped
-	SolUSD       float64    `json:"sol_usd"`
-	SolIn        float64    `json:"sol_in"`        // SOL into the buy swap
-	FeesSol      float64    `json:"fees_sol"`      // network + priority fee, all swaps
-	TokensBought int64      `json:"tokens_bought"` // raw units
-	TokensHeld   int64      `json:"tokens_held"`   // raw units
-	PendingSell  int64      `json:"pending_sell"`  // raw units a failed sell still owes
-	SolOut       float64    `json:"sol_out"`       // SOL from sells, before fees
-	Sells        int        `json:"sells"`
-	Route        string     `json:"route"`
-	SkipReason   string     `json:"skip_reason,omitempty"`
-	LastError    string     `json:"last_error,omitempty"`
-	MarkSol      float64    `json:"mark_sol"` // sell quote for what is held, open copies
-	MarkedAt     *time.Time `json:"marked_at,omitempty"`
-	UpdatedAt    time.Time  `json:"updated_at"`
 }

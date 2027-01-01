@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -175,7 +176,7 @@ func TestSkips(t *testing.T) {
 	e.HandleTrade(ctx, mig)
 	e.Flush(ctx)
 	for _, x := range must(st.SimTradesForTarget(ctx, "mig")) {
-		if !x.Skipped || x.SkipReason != "not on a SOL bonding curve (migrated or non-SOL quote)" {
+		if !x.Skipped || x.SkipReason != "graduated, and no pool price" {
 			t.Fatalf("migrated buy should be skipped: %+v", x)
 		}
 	}
@@ -392,5 +393,20 @@ func TestFeesMatchPaperExecutor(t *testing.T) {
 		ExecPriorityFee: 0.002, JitoTipSol: 0.001, PriorityFeeSol: 9}
 	if f := FeesFrom(c); f != (curve.Fees{PumpPct: 1.25, AMMPct: 1.1, BotPct: 0.5, NetworkSol: 0.000005 + 0.002 + 0.001}) {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// A coin priced in another token is copied like any other, for the price of one more swap.
+func TestQuotedCoinPaysForTheHop(t *testing.T) {
+	cost := func(quoteMint string) float64 {
+		s := model.Trade{Mint: "M", VSol: 40, VTokens: 8e8, Pool: "pump", QuoteMint: quoteMint}
+		f, err := curve.Buy(s.State(), 1, curve.Fees{PumpPct: 1, HopPct: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.PumpFeeSol / f.CurveSol
+	}
+	if a, b := cost(""), cost("NVDAx"); math.Abs(a-0.01) > 1e-9 || math.Abs(b-0.03) > 1e-9 {
+		t.Fatalf("fees %v and %v", a, b)
 	}
 }

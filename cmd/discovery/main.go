@@ -13,7 +13,9 @@ import (
 	"copytrade/internal/app"
 	"copytrade/internal/history"
 	"copytrade/internal/jobs"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/screen"
 	"copytrade/internal/solana"
 )
@@ -38,10 +40,11 @@ func main() {
 
 	var hist jobs.History // stream mode: trades we stored
 	var rpc *solana.RPC
+	quotes := quote.New(a.Ctx, jupiter.NewJupiter(a.Cfg.JupiterURL), a.Store)
 	if a.Cfg.DataMode == "snapshot" {
 		rpc = solana.NewRPC(a.Cfg.SolanaRPCURL)
 		rpc.RPS = max(a.Cfg.RPCRPS/4, 1) // background job: leave headroom for ingest's price reads
-		hist = capped{history.Fetcher{RPC: rpc, MaxPages: a.Cfg.DiscoveryMaxPages, MaxTx: a.Cfg.DiscoveryMaxTx}, rpc, a.Cfg.DiscoveryRPCDailyMax}
+		hist = capped{history.Fetcher{RPC: rpc, MaxPages: a.Cfg.DiscoveryMaxPages, MaxTx: a.Cfg.DiscoveryMaxTx, Quotes: quotes}, rpc, a.Cfg.DiscoveryRPCDailyMax}
 	}
 
 	var gate *jobs.Gate
@@ -52,7 +55,7 @@ func main() {
 				if err != nil {
 					return model.CopyOnly{}, "", 0, err
 				}
-				return screen.Wallet(ctx, a.Cfg.SolanaRPCURL, wallet, credits, http.DefaultTransport, params(wallet))
+				return screen.Wallet(ctx, a.Cfg.SolanaRPCURL, wallet, credits, http.DefaultTransport, quotes, params(wallet))
 			}}
 	}
 

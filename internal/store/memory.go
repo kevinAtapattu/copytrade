@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -30,6 +32,7 @@ type Memory struct {
 	livePos     map[string]model.LivePosition
 	settings    map[string]string
 	health      map[string]Health
+	quotes      map[string]model.QuoteToken
 }
 
 func NewMemory() *Memory {
@@ -38,6 +41,7 @@ func NewMemory() *Memory {
 		tokenSeen:  map[string]bool{},
 		targetSeen: map[string]bool{},
 		tokens:     map[string]model.Token{},
+		quotes:     map[string]model.QuoteToken{},
 		simSeen:    map[string]bool{},
 		positions:  map[string]model.SimPosition{},
 		hitSeen:    map[string]bool{},
@@ -191,6 +195,9 @@ func ApplyTradeToToken(tok model.Token, exists bool, t model.Trade) model.Token 
 	}
 	if t.BondingCurveKey != "" {
 		tok.CurveKey = t.BondingCurveKey
+	}
+	if t.QuoteMint != "" {
+		tok.QuoteMint = t.QuoteMint
 	}
 	if !model.Priced(t.Pool) {
 		tok.Migrated = true
@@ -549,4 +556,17 @@ func capN[T any](s []T, n int) []T {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func (m *Memory) SaveQuoteToken(_ context.Context, q model.QuoteToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.quotes[q.Mint] = q
+	return nil
+}
+
+func (m *Memory) ListQuoteTokens(context.Context) ([]model.QuoteToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Collect(maps.Values(m.quotes)), nil
 }

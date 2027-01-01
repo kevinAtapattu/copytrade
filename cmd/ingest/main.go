@@ -15,7 +15,9 @@ import (
 	"copytrade/internal/app"
 	"copytrade/internal/bus"
 	"copytrade/internal/ingest"
+	"copytrade/internal/jupiter"
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/snapshot"
 	"copytrade/internal/solana"
 	"copytrade/internal/source"
@@ -39,9 +41,11 @@ func main() {
 		lookup.RPS = 3 // post-trade balance reads, one per trade
 		src = source.NewHelius(ws, lookup, a.Cfg.HeliusWSDailyMB)
 	}
+	quotes := quote.New(a.Ctx, jupiter.NewJupiter(a.Cfg.JupiterURL), a.Store)
 	in := ingest.New(src, a.Store, a.Bus, a.Cfg.TokenUnsubCooldown, a.Cfg.TokenMaxWatch)
 	if h, ok := src.(*source.Helius); ok {
 		// Wallets other bots spam stay tracked on the quiet feed, remembered across restarts.
+		h.Quotes = quotes
 		h.WalletDailyMB = a.Cfg.HeliusWalletDailyMB
 		if v, ok, _ := a.Store.GetSetting(a.Ctx, source.KeyQuietWallets); ok {
 			var ws []string
@@ -94,6 +98,7 @@ func main() {
 		rpc = solana.NewRPC(a.Cfg.SolanaRPCURL)
 		rpc.RPS = a.Cfg.RPCRPS
 		snap = snapshot.New(snapshot.RPCReader{RPC: rpc}, a.Bus, a.Store, model.Delays, a.Cfg.MarkInterval)
+		snap.Quotes = quotes
 		snap.Accounts = rpc // graduated tokens: price from their PumpSwap pool
 		in.Capped = func() bool {
 			today, _ := rpc.Calls()

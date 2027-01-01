@@ -136,7 +136,7 @@ func (e *Engine) HandleTrade(ctx context.Context, t model.Trade) {
 	case e.P.Sampled && t.IsTarget && t.Side == model.SideSell && t.TokenAmount == 0 && model.Priced(t.Pool):
 		// Exit check's synthetic sell: it carries the last stored price, not a new one.
 	case t.Pool == model.PoolPumpSwap && t.VSol > 0 && t.VTokens > 0:
-		ms.st = curve.State{VSol: t.VSol, VTokens: t.VTokens, AMM: true}
+		ms.st = t.State()
 		ms.at = t.ReceivedAt
 		ms.amm, ms.migrated = true, false
 		priced = true
@@ -146,7 +146,7 @@ func (e *Engine) HandleTrade(ctx context.Context, t model.Trade) {
 			ms.at = t.ReceivedAt
 		}
 	case t.VSol > 0 && t.VTokens > 0 && !ms.amm:
-		ms.st = curve.State{VSol: t.VSol, VTokens: t.VTokens}
+		ms.st = t.State()
 		ms.at = t.ReceivedAt
 		priced = true
 	}
@@ -269,8 +269,8 @@ func (e *Engine) fill(ctx context.Context, p pending) {
 	}
 
 	switch {
-	case t.Pool == "nonsol":
-		s.Skipped, s.SkipReason = true, "token is priced in another coin, not SOL (not copied)"
+	case t.Pool == model.PoolUnpriced:
+		s.Skipped, s.SkipReason = true, "priced in a token we can't turn into SOL"
 	case ms == nil || !ms.st.Valid():
 		s.Skipped, s.SkipReason = true, "no curve state"
 	case noPrice && (pos != nil) == (t.Side == model.SideSell): // otherwise skipped below for a better reason
@@ -338,7 +338,7 @@ func (e *Engine) positionFor(s model.SimTrade, key posKey) *model.SimPosition {
 
 func (e *Engine) fillBuy(s *model.SimTrade, ms *mintState, pos *model.SimPosition, key posKey, target model.Trade) {
 	if ms.migrated {
-		s.Skipped, s.SkipReason = true, "not on a SOL bonding curve (migrated or non-SOL quote)"
+		s.Skipped, s.SkipReason = true, "graduated, and no pool price"
 		return
 	}
 	if pos != nil {
@@ -435,7 +435,7 @@ func ID(parts ...string) string {
 // unless a different bot fee is configured (BOT_FEE_ENABLED), plus the executor's
 // priority fee and Jito tip.
 func FeesFrom(c config.Config) curve.Fees {
-	f := curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, BotPct: c.PumpPortalLocalFeePct,
+	f := curve.Fees{PumpPct: c.PumpFeePct, AMMPct: c.PumpSwapFeePct, HopPct: c.QuoteHopPct, BotPct: c.PumpPortalLocalFeePct,
 		NetworkSol: c.BaseFeeSol + c.ExecPriorityFee + c.JitoTipSol}
 	if c.BotFeeEnabled {
 		f.BotPct = c.BotFeePct

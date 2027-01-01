@@ -35,6 +35,10 @@ type LiveFilter struct {
 }
 
 type Store interface {
+	// Tokens coins are priced in
+	SaveQuoteToken(ctx context.Context, q model.QuoteToken) error
+	ListQuoteTokens(ctx context.Context) ([]model.QuoteToken, error)
+
 	// Wallets
 	AddWallet(ctx context.Context, w model.Wallet) (bool, error) // false if it already existed
 	ListWallets(ctx context.Context) ([]model.Wallet, error)

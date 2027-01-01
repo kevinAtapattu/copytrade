@@ -32,6 +32,7 @@ type State struct {
 	VSol    float64
 	VTokens float64
 	AMM     bool
+	Routed  bool // priced in another token: we have to swap SOL for it first
 }
 
 func (s State) Valid() bool { return s.VSol > 0 && s.VTokens > 0 }
@@ -50,7 +51,8 @@ func (s State) BuyOut(solIn float64) (float64, State, error) {
 		return 0, s, ErrInvalid
 	}
 	k := s.VSol * s.VTokens
-	ns := State{VSol: s.VSol + solIn, AMM: s.AMM}
+	ns := s
+	ns.VSol += solIn
 	ns.VTokens = k / ns.VSol
 	if !s.AMM && ns.VTokens < CompleteVirtualTokens {
 		return 0, s, ErrComplete
@@ -64,7 +66,8 @@ func (s State) SellOut(tokensIn float64) (float64, State, error) {
 		return 0, s, ErrInvalid
 	}
 	k := s.VSol * s.VTokens
-	ns := State{VTokens: s.VTokens + tokensIn, AMM: s.AMM}
+	ns := s
+	ns.VTokens += tokensIn
 	ns.VSol = k / ns.VTokens
 	return s.VSol - ns.VSol, ns, nil
 }
@@ -73,15 +76,19 @@ func (s State) SellOut(tokensIn float64) (float64, State, error) {
 type Fees struct {
 	PumpPct    float64 // pump.fun curve fee, percent of SOL side
 	AMMPct     float64 // PumpSwap fee (LP + protocol + creator), percent of SOL side, for AMM states
+	HopPct     float64 // swapping between SOL and the token a Routed coin is priced in, percent
 	BotPct     float64 // trading bot fee, percent of SOL side (0 if disabled)
 	NetworkSol float64 // base fee + priority fee per transaction
 }
 
 // For returns the fees that apply on s: on a PumpSwap pool the venue fee is
-// AMMPct (reported in the PumpFeeSol fields).
+// AMMPct, plus HopPct on a Routed one (reported in the PumpFeeSol fields).
 func (f Fees) For(s State) Fees {
 	if s.AMM {
 		f.PumpPct = f.AMMPct
+	}
+	if s.Routed {
+		f.PumpPct += f.HopPct
 	}
 	return f
 }

@@ -53,10 +53,10 @@ func (s Store) SaveTx(ctx context.Context, wallet, sig string, ts []model.Trade)
 	b := &pgx.Batch{}
 	for _, t := range ts {
 		b.Queue(`INSERT INTO history_trades (signature, wallet, mint, side, sol_amount, token_amount,
-			new_token_balance, price, v_sol, v_tokens, pool, received_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
+			new_token_balance, price, v_sol, v_tokens, pool, received_at, quote_mint)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`,
 			t.Signature, t.Trader, t.Mint, t.Side, t.SolAmount, t.TokenAmount, t.NewTokenBalance, t.Price(), t.VSol, t.VTokens,
-			t.Pool, t.ReceivedAt)
+			t.Pool, t.ReceivedAt, t.QuoteMint)
 	}
 	b.Queue(`INSERT INTO history_scanned (wallet, signature) VALUES ($1,$2) ON CONFLICT DO NOTHING`, wallet, sig)
 	return s.DB.SendBatch(ctx, b).Close()

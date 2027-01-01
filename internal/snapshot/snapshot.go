@@ -23,6 +23,7 @@ import (
 	"copytrade/internal/curve"
 	"copytrade/internal/model"
 	"copytrade/internal/pumpswap"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
 	"copytrade/internal/store"
 )
@@ -81,12 +82,14 @@ type Snapshotter struct {
 	// Accounts reads raw accounts for PumpSwap pools. nil = graduated tokens stay
 	// at their last curve state (replay).
 	Accounts AccountReader
+	// Quotes prices coins that trade in another token than SOL. nil: they stay unpriced.
+	Quotes quote.Source
 	// Wall stamps reads of the chain's current state. nil = stamp with the requested
 	// time, right only for a reader that answers for that moment (HistoryReader).
 	Wall func() time.Time
 
 	mu       sync.Mutex
-	quote    map[string]string // mint -> pool classification ("pump" or "nonsol")
+	quote    map[string]string // mint -> the token it is priced in, "" is SOL
 	keys     map[string]string // mint -> bonding curve address
 	amm      map[string]bool   // mint -> graduated: read its PumpSwap pool
 	pools    map[string]poolInfo
@@ -125,6 +128,9 @@ func (s *Snapshotter) OnTrade(t model.Trade) {
 	}
 	if t.Pool == model.PoolPumpSwap {
 		s.amm[t.Mint] = true
+	}
+	if t.QuoteMint != "" {
+		s.quote[t.Mint] = t.QuoteMint
 	}
 	if !t.IsTarget || !model.Priced(t.Pool) {
 		return
@@ -283,14 +289,22 @@ func (s *Snapshotter) Tick(ctx context.Context, now time.Time) {
 			if !res[i].Found {
 				continue
 			}
-			if res[i].Account.Complete && res[i].Account.QuoteMint == "" && s.Accounts != nil {
+			s.mu.Lock()
+			s.quote[m] = res[i].Account.QuoteMint
+			s.mu.Unlock()
+			if res[i].Account.Complete && s.Accounts != nil {
 				s.mu.Lock()
 				s.amm[m] = true // graduated: from now on read the pool
 				s.mu.Unlock()
 				onPool = append(onPool, m)
 				continue
 			}
-			s.publish(ctx, m, keys[i], res[i].Account, at)
+			a := res[i].Account
+			pool := "pump"
+			if a.Complete {
+				pool = "migrated"
+			}
+			s.publish(ctx, m, a.State, pool, a.QuoteMint, at)
 		}
 		s.readPools(ctx, onPool, st)
 	}
@@ -317,7 +331,7 @@ func (s *Snapshotter) readPools(ctx context.Context, mints []string, due time.Ti
 	s.mu.Lock()
 	for _, m := range mints {
 		if _, ok := s.pools[m]; !ok {
-			if a, err := pumpswap.DerivePool(m); err == nil {
+			if a, err := pumpswap.DerivePool(m, s.quote[m]); err == nil {
 				newMints, newAddrs = append(newMints, m), append(newAddrs, a)
 			}
 		}
@@ -331,9 +345,6 @@ func (s *Snapshotter) readPools(ctx context.Context, mints []string, due time.Ti
 			for i, d := range datas {
 				if p, perr := pumpswap.ParsePool(d); d != nil && perr == nil {
 					s.pools[newMints[i]] = poolInfo{newAddrs[i], p}
-					if !p.SOLQuoted() {
-						s.quote[newMints[i]] = PoolNonSOL
-					}
 				}
 			}
 			s.mu.Unlock()
@@ -346,7 +357,7 @@ func (s *Snapshotter) readPools(ctx context.Context, mints []string, due time.Ti
 	var items []item
 	s.mu.Lock()
 	for _, m := range mints {
-		if pi, ok := s.pools[m]; ok && pi.pool.SOLQuoted() {
+		if pi, ok := s.pools[m]; ok {
 			items = append(items, item{m, pi})
 		}
 	}
@@ -373,7 +384,7 @@ func (s *Snapshotter) readPools(ctx context.Context, mints []string, due time.Ti
 			if serr != nil || !st.Valid() {
 				continue
 			}
-			s.publishPool(ctx, it.mint, st, at)
+			s.publish(ctx, it.mint, st, model.PoolPumpSwap, p.QuoteMint, at)
 		}
 	}
 }
@@ -388,30 +399,16 @@ func (s *Snapshotter) count(err error) {
 	}
 }
 
-func (s *Snapshotter) publishPool(ctx context.Context, mint string, st curve.State, at time.Time) {
+func (s *Snapshotter) publish(ctx context.Context, mint string, st curve.State, pool, quoteMint string, at time.Time) {
 	s.mu.Lock()
 	key := s.keys[mint]
 	s.mu.Unlock()
 	t := model.Trade{
 		Signature: fmt.Sprintf("snap:%s:%d", mint, at.UnixNano()), Mint: mint, Side: SideSnapshot,
 		VSol: st.VSol, VTokens: st.VTokens, MarketCapSol: st.Price() * 1e9,
-		Pool: model.PoolPumpSwap, BondingCurveKey: key, ReceivedAt: at,
+		Pool: pool, BondingCurveKey: key, ReceivedAt: at, QuoteMint: quoteMint,
 	}
-	if err := s.Store.UpsertTokenFromTrade(ctx, t); err != nil {
-		slog.Warn("upsert token from pool snapshot", "err", err)
-	}
-	if err := bus.PublishJSON(ctx, s.Bus, bus.StreamTrades, t); err != nil {
-		slog.Warn("publish pool snapshot", "err", err)
-	}
-}
-
-func (s *Snapshotter) publish(ctx context.Context, mint, key string, a curve.Account, at time.Time) {
-	pool := poolOf(a)
-	t := model.Trade{
-		Signature: fmt.Sprintf("snap:%s:%d", mint, at.UnixNano()), Mint: mint, Side: SideSnapshot,
-		VSol: a.State.VSol, VTokens: a.State.VTokens, MarketCapSol: a.State.Price() * 1e9,
-		Pool: pool, BondingCurveKey: key, ReceivedAt: at,
-	}
+	quote.InSOL(ctx, s.Quotes, &t)
 	if err := s.Store.UpsertTokenFromTrade(ctx, t); err != nil {
 		slog.Warn("upsert token from snapshot", "err", err)
 	}
@@ -420,63 +417,42 @@ func (s *Snapshotter) publish(ctx context.Context, mint, key string, a curve.Acc
 	}
 }
 
-// PoolNonSOL marks a bonding curve priced in a token other than SOL.
-const PoolNonSOL = "nonsol"
-
-func poolOf(a curve.Account) string {
-	switch {
-	case a.QuoteMint != "":
-		return PoolNonSOL
-	case a.Complete:
-		return "migrated"
-	}
-	return "pump"
-}
-
-// Classify reads a tracked trade's curve once per mint, before anything acts on
-// the trade, and flags tokens our SOL math cannot price (non-SOL quote) by setting
-// Pool. Fails open: on an RPC error the trade passes unchanged and the +2s read
-// will flag it.
+// Classify reads a tracked trade's curve once per mint, before anything acts on the
+// trade, and marks it unpriced when its source did not say that the coin is priced in
+// another token: its amounts are then wrong. Fails open: on an RPC error the trade passes
+// unchanged and the +2s read will flag it.
 func (s *Snapshotter) Classify(ctx context.Context, t model.Trade) model.Trade {
-	if !t.IsTarget || !model.Priced(t.Pool) || t.Pool == model.PoolPumpSwap {
+	if !t.IsTarget || !model.Priced(t.Pool) || t.Pool == model.PoolPumpSwap || t.QuoteMint != "" {
 		return t
 	}
 	s.mu.Lock()
-	if p, ok := s.quote[t.Mint]; ok {
-		s.mu.Unlock()
-		if p == PoolNonSOL {
-			t.Pool = p
-		}
-		return t
-	}
+	q, known := s.quote[t.Mint]
 	key := t.BondingCurveKey
 	if key == "" {
 		key = s.keys[t.Mint]
 	}
 	s.mu.Unlock()
-	if key == "" {
-		var err error
-		if key, err = curve.DeriveBondingCurve(t.Mint); err != nil {
+	if !known {
+		if key == "" {
+			var err error
+			if key, err = curve.DeriveBondingCurve(t.Mint); err != nil {
+				return t
+			}
+		}
+		res, err := s.Reader.Read(ctx, []string{key}, t.ReceivedAt)
+		s.mu.Lock()
+		s.reads++
+		s.mu.Unlock()
+		if err != nil || len(res) == 0 || !res[0].Found {
 			return t
 		}
+		q = res[0].Account.QuoteMint
+		s.mu.Lock()
+		s.quote[t.Mint] = q
+		s.mu.Unlock()
 	}
-	res, err := s.Reader.Read(ctx, []string{key}, t.ReceivedAt)
-	s.mu.Lock()
-	s.reads++
-	s.mu.Unlock()
-	if err != nil || len(res) == 0 || !res[0].Found {
-		return t
-	}
-	p := "pump"
-	if res[0].Account.QuoteMint != "" {
-		p = PoolNonSOL
-	}
-	s.mu.Lock()
-	s.quote[t.Mint] = p
-	s.mu.Unlock()
-	if p == PoolNonSOL {
-		slog.Info("skipping non-SOL bonding curve", "mint", t.Mint, "quote", res[0].Account.QuoteMint)
-		t.Pool = p
+	if q != "" {
+		t.Pool, t.QuoteMint = model.PoolUnpriced, q
 	}
 	return t
 }

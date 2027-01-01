@@ -41,8 +41,8 @@ func TestBalanceChangeCountsWrappedSOL(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{
 			"blockTime": 1,
 			"meta": map[string]any{"fee": 5000, "preBalances": []uint64{1_000_000_000, 0, 0}, "postBalances": []uint64{998_500_000, 0, 0},
-				"preTokenBalances":  []any{tb(1, wsolMint, "OWNER", "3"), tb(2, "MINT", "OWNER", "0")},
-				"postTokenBalances": []any{tb(1, wsolMint, "OWNER", "0.25"), tb(2, "MINT", "OWNER", "1000")}},
+				"preTokenBalances":  []any{tb(1, WSOL, "OWNER", "3"), tb(2, "MINT", "OWNER", "0")},
+				"postTokenBalances": []any{tb(1, WSOL, "OWNER", "0.25"), tb(2, "MINT", "OWNER", "1000")}},
 			"transaction": map[string]any{"message": map[string]any{"accountKeys": []any{
 				map[string]any{"pubkey": "OWNER"}, map[string]any{"pubkey": "WSOLACCT"}, map[string]any{"pubkey": "TOKACCT"}}}},
 		}})

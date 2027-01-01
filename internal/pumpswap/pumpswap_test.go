@@ -101,7 +101,7 @@ func TestPoolAccountAndVirtualReserve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.BaseMint != mint || p.QuoteMint != WSOL || !p.SOLQuoted() ||
+	if p.BaseMint != mint || p.QuoteMint != WSOL || !p.Canonical(poolAddr) ||
 		p.BaseVault != "2TGBhPbrxYP5XFhDYnRdPSxdBAtnqWJNxbjvUnP6WT5N" || p.QuoteVault != "2nDPiv8FZfGr9z8ryUshaMK623SyJQRbdoiRarCcE9oa" {
 		t.Fatalf("pool %+v", p)
 	}
@@ -124,7 +124,7 @@ func TestPoolAccountAndVirtualReserve(t *testing.T) {
 }
 
 func TestDerivePool(t *testing.T) {
-	got, err := DerivePool(mint)
+	got, err := DerivePool(mint, "")
 	if err != nil || got != poolAddr {
 		t.Fatalf("derived %s %v", got, err)
 	}

@@ -35,6 +35,7 @@ type Config struct {
 	HeliusWSURL         string        // default: SOLANA_RPC_URL with wss://
 	HeliusWSDailyMB     float64       // data cap per UTC day for the Helius stream
 	HeliusWalletDailyMB float64       // per-wallet data cap per UTC day (bot-noise guard)
+	QuoteHopPct         float64       // swapping SOL for the token a coin is priced in, when that isn't SOL
 	PumpSwapFeePct      float64       // all-in PumpSwap fee (LP + protocol + creator) for graduated tokens
 	ExitCheckEvery      time.Duration // how often to check wallets still hold their open copies' tokens (0 = off)
 	WalletMaxPerDay     int
@@ -60,9 +61,6 @@ type Config struct {
 	PromoteMinTrades int
 	DropInactiveDays float64
 	KeepWallets      []string // KEEP_WALLETS: comma-separated bench wallets never pruned
-	// NonsolWallets (NONSOL_WALLETS) are paper-copied on other coins by nonsolsim
-	// whatever their status, on top of the live wallets and KEEP_WALLETS. Default nad.
-	NonsolWallets    []string
 	DropBadPnlUSD    float64
 	DropBadMinTrades int
 
@@ -141,6 +139,7 @@ func Load() Config {
 		HeliusWSURL:         str("HELIUS_WS_URL", ""),
 		HeliusWSDailyMB:     flt("HELIUS_WS_DAILY_MB", 300),
 		HeliusWalletDailyMB: flt("HELIUS_WALLET_DAILY_MB", 10),
+		QuoteHopPct:         flt("QUOTE_HOP_PCT", 0.5),
 		PumpSwapFeePct:      flt("PUMPSWAP_FEE_PCT", 1.25),
 		ExitCheckEvery:      dur("EXIT_CHECK_EVERY", 2*time.Minute),
 		WalletMaxPerDay:     integer("WALLET_MAX_TRADES_PER_DAY", 1000),
@@ -166,7 +165,6 @@ func Load() Config {
 		DropBadPnlUSD:    flt("DROP_BAD_PNL_USD", -50),
 		DropBadMinTrades: integer("DROP_BAD_MIN_TRADES", 15),
 		KeepWallets:      list("KEEP_WALLETS"),
-		NonsolWallets:    listDef("NONSOL_WALLETS", "363sqMFaxZgvCoGzxKjXe1BqMGYkSVoCwmghZUndXuaT"),
 
 		DiscoveryInterval:       dur("DISCOVERY_INTERVAL", 10*time.Minute),
 		DiscoveryMult:           flt("DISCOVERY_MULT", 5),

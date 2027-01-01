@@ -64,6 +64,8 @@ func TestDropReason(t *testing.T) {
 	launched := flips(12, 30, time.Hour, 2)
 	for i := 0; i < len(launched); i += 2 {
 		launched[i].VSol, launched[i].VTokens = 31, curve.InitialVirtualSol*curve.InitialVirtualTokens/31
+		got := curve.InitialVirtualTokens - launched[i].VTokens
+		launched[i].TokenAmount, launched[i].NewTokenBalance, launched[i+1].TokenAmount = got, got, got
 	}
 	nonsol := flips(20, 30, time.Hour, 2)
 	for i := range nonsol {

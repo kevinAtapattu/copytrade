@@ -148,7 +148,7 @@ type bulkRun struct {
 
 func bulkSetup(t *testing.T, credits, perPage int, sigs ...solana.SigInfo) *bulkRun {
 	t.Helper()
-	pool, err := pumpswap.DerivePool(ammMint)
+	pool, err := pumpswap.DerivePool(ammMint, "")
 	if err != nil {
 		t.Fatal(err)
 	}

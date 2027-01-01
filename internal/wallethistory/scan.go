@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"copytrade/internal/model"
+	"copytrade/internal/quote"
 	"copytrade/internal/solana"
 	"copytrade/internal/source"
 )
@@ -69,7 +70,8 @@ const (
 // scan that hits a cap still leaves an unbroken range up to now.
 type Scanner struct {
 	Chain    source.ChainReader
-	MaxPages int // getSignaturesForAddress pages of 1000 per wallet
+	Quotes   quote.Source // prices coins that trade in another token than SOL
+	MaxPages int          // getSignaturesForAddress pages of 1000 per wallet
 	// Save stores one fully read tx and its trades, often none. An error ends the scan.
 	Save func(sig string, ts []model.Trade) error
 
@@ -167,6 +169,7 @@ func (s *Scanner) trades(ctx context.Context, chain source.ChainReader, wallet s
 	// says so in Stats.
 	pr := &poolReader{ChainReader: chain, cache: s.pools}
 	h := source.NewHelius("", pr, 0)
+	h.Quotes = s.Quotes
 	all := h.TradesFromTx(ctx, si.Signature, wallet, tx, at)
 	if msg := h.Stats().LastError; msg != "" {
 		if pr.err != nil {

@@ -155,7 +155,7 @@ func (e *Executor) Load(ctx context.Context, now time.Time) error {
 			return err
 		}
 		if ok && model.Priced(tok.Pool) && tok.VSol > 0 && tok.VTokens > 0 {
-			e.curves[p.Mint] = curve.State{VSol: tok.VSol, VTokens: tok.VTokens, AMM: tok.Pool == model.PoolPumpSwap}
+			e.curves[p.Mint] = tok.State()
 		}
 	}
 	if err := e.checkJournalLocked(ctx); err != nil {
@@ -311,14 +311,14 @@ func (e *Executor) HandleTrade(ctx context.Context, t model.Trade) {
 	e.rollDay(t.ReceivedAt)
 	switch {
 	case t.Pool == model.PoolPumpSwap && t.VSol > 0 && t.VTokens > 0:
-		e.curves[t.Mint] = curve.State{VSol: t.VSol, VTokens: t.VTokens, AMM: true}
+		e.curves[t.Mint] = t.State()
 		delete(e.migrated, t.Mint)
 	case !model.Priced(t.Pool):
 		if !e.curves[t.Mint].AMM {
 			e.migrated[t.Mint] = true
 		}
 	case t.VSol > 0 && t.VTokens > 0 && !e.curves[t.Mint].AMM:
-		e.curves[t.Mint] = curve.State{VSol: t.VSol, VTokens: t.VTokens}
+		e.curves[t.Mint] = t.State()
 	}
 	type job struct {
 		key string // the position's worker, so orders for one copy never overlap

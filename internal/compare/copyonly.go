@@ -11,13 +11,14 @@ import (
 
 // Thresholds are judgement calls, explained in docs/qualification.md.
 const (
-	minCopies     = 10
-	minCopyDays   = 7
-	fastHold      = 60 * time.Second
-	launchVSol    = curve.InitialVirtualSol + 0.05 // the curve before anyone else bought
-	exitDiscount  = 0.03                           // how much worse we sell than the price left by their sale
-	feedLag       = time.Second                    // on top of the copy delay: their trade has to reach us
-	wholeSellLeft = 1.0                            // tokens: a sell that leaves less is a full exit
+	minCopies   = 10
+	minCopyDays = 7
+	fastHold    = 60 * time.Second
+	// launchTokens is the curve before anyone else bought, whatever token prices it.
+	launchTokens  = curve.InitialVirtualTokens * 0.998
+	exitDiscount  = 0.03        // how much worse we sell than the price left by their sale
+	feedLag       = time.Second // on top of the copy delay: their trade has to reach us
+	wholeSellLeft = 1.0         // tokens: a sell that leaves less is a full exit
 )
 
 // CopyOnlyParams is what a copy costs us. Premium is how far above the price they left we
@@ -192,7 +193,7 @@ func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []Copy, whole bool) {
 				continue
 			}
 			c = &Copy{Mint: s.Mint, At: s.ReceivedAt, Cost: f.SolAmount, held: f.Tokens,
-				Launch: !s.st.AMM && s.VSol-s.SolAmount <= launchVSol}
+				Launch: !s.st.AMM && s.VTokens+s.TokenAmount >= launchTokens}
 			continue
 		}
 		if c == nil {
@@ -244,7 +245,7 @@ func (p CopyOnlyParams) stateAfter(t model.Trade) curve.State {
 		return curve.State{}
 	}
 	if t.Pool != model.PoolPumpSwap {
-		return curve.State{VSol: t.VSol, VTokens: t.VTokens}
+		return t.State()
 	}
 	sol := t.SolAmount
 	if t.Side == model.SideBuy {
@@ -254,7 +255,9 @@ func (p CopyOnlyParams) stateAfter(t model.Trade) curve.State {
 	if t.Side != model.SideBuy {
 		sol = -sol
 	}
-	return curve.State{VSol: before + sol, VTokens: t.VTokens, AMM: true}
+	st := t.State()
+	st.VSol = before + sol
+	return st
 }
 
 // shift moves a state to by times its price at the same depth.

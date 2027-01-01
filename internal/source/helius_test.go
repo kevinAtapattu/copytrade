@@ -397,12 +397,11 @@ func TestSellBalanceCountsAllAccounts(t *testing.T) {
 	}
 }
 
-// nad's real trades on curves priced in another token (captured November 2026):
-// the TradeEvent's sol_amount and SOL reserves are 0 and the size is in the
-// extended quote fields. The trade stays pool "nonsol" (never
-// copied or simulated), VSol stays 0, and SolAmount carries the quote amount in raw units / 1e9,
-// the scale PumpSwap trades use. A SOL curve trade is unchanged.
-func TestNonSOLCurveTradesRecordQuoteAmount(t *testing.T) {
+// nad's real trades on curves priced in another token (captured November 2026): the
+// TradeEvent's sol_amount and SOL reserves are 0 and the size is in the extended quote
+// fields. TradesFromLogs leaves that token's units (raw / 1e9); convert turns them into
+// SOL. A SOL curve trade is unchanged.
+func TestQuotedCurveTrades(t *testing.T) {
 	raw, err := os.ReadFile("testdata/nonsol.json")
 	if err != nil {
 		t.Fatal(err)
@@ -431,12 +430,17 @@ func TestNonSOLCurveTradesRecordQuoteAmount(t *testing.T) {
 			t.Fatalf("%s: trades %+v", c.name, got)
 		}
 		tr := got[0]
-		if tr.Pool != "nonsol" || tr.VSol != 0 || tr.MarketCapSol != 0 || tr.Side != c.side ||
-			model.Priced(tr.Pool) || tr.TokenAmount < c.tokens-1e-6 || tr.TokenAmount > c.tokens+1e-6 {
+		if tr.Pool != "pump" || tr.QuoteMint == "" || tr.VSol <= 0 || tr.Side != c.side ||
+			tr.TokenAmount < c.tokens-1e-6 || tr.TokenAmount > c.tokens+1e-6 {
 			t.Fatalf("%s: trade %+v", c.name, tr)
 		}
 		if want := float64(c.quoteRaw) / 1e9; tr.SolAmount != want {
 			t.Fatalf("%s: quote amount %v, want %v", c.name, tr.SolAmount, want)
+		}
+		h := NewHelius("", nil, 0)
+		h.Quotes = halfSOL{}
+		if sol := h.inSOL(context.Background(), got)[0]; sol.SolAmount != tr.SolAmount/2 || sol.VSol != tr.VSol/2 || !model.Priced(sol.Pool) {
+			t.Fatalf("%s: in SOL %+v", c.name, sol)
 		}
 	}
 	evs := history.EventsFromTx(solana.TxEvents{Logs: fx["sell"].Logs})
@@ -468,3 +472,8 @@ func TestRoutedTradeBelongsToSigner(t *testing.T) {
 		t.Fatalf("someone else's trade %+v", got)
 	}
 }
+
+// halfSOL prices every quote token at half a SOL per 1e9 raw units.
+type halfSOL struct{}
+
+func (halfSOL) Rate(context.Context, string) (float64, bool) { return 0.5, true }

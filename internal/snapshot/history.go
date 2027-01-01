@@ -29,7 +29,7 @@ func NewHistoryReader(trades []model.Trade) *HistoryReader {
 			continue
 		}
 		h.byCurve[t.BondingCurveKey] = append(h.byCurve[t.BondingCurveKey], point{
-			at: t.ReceivedAt, st: curve.State{VSol: t.VSol, VTokens: t.VTokens}, migrated: t.Pool != "" && t.Pool != "pump"})
+			at: t.ReceivedAt, st: t.State(), migrated: t.Pool != "" && t.Pool != "pump"})
 	}
 	for _, ps := range h.byCurve {
 		sort.SliceStable(ps, func(i, j int) bool { return ps[i].at.Before(ps[j].at) })

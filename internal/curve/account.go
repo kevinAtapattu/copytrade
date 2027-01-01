@@ -19,7 +19,7 @@ type Account struct {
 	RealSol    float64
 	Complete   bool // true once the curve has migrated
 	// QuoteMint is set when the curve is priced in a token other than SOL (pump.fun
-	// started launching these in 2026). Our SOL math does not apply to them.
+	// started launching these in 2026). VSol and RealSol are then raw units of it / 1e9.
 	QuoteMint string
 }
 

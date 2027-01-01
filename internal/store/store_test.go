@@ -192,8 +192,37 @@ func TestPostgresMigrateUpgrade(t *testing.T) {
 	if tok, ok, err := pg.GetToken(ctx, "old"); err != nil || !ok || tok.MaxPrice != 7 || tok.CurveKey != "" {
 		t.Errorf("old token after upgrade: %+v, found %v, err %v", tok, ok, err)
 	}
-	if cs, err := pg.ListNonsolCopies(ctx, 10); err != nil || len(cs) != 0 {
-		t.Errorf("nonsol_copies after upgrade: %v, %v", cs, err)
+}
+
+func TestPostgresQuoteTokens(t *testing.T) {
+	pg := testPostgres(t)
+	ctx := context.Background()
+	if _, err := pg.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, rate := range []float64{1, 22.4} {
+		if err := pg.SaveQuoteToken(ctx, model.QuoteToken{Mint: "Q", Symbol: "NVDAx", Rate: rate, At: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if qs, err := pg.ListQuoteTokens(ctx); err != nil || len(qs) != 1 || qs[0].Rate != 22.4 || qs[0].Symbol != "NVDAx" {
+		t.Fatalf("%+v %v", qs, err)
+	}
+	tr := model.Trade{Signature: "s", Trader: "w", Mint: "M", Side: model.SideBuy, SolAmount: 1, TokenAmount: 2, VSol: 3, VTokens: 4, Pool: "pump", QuoteMint: "Q", ReceivedAt: t0}
+	if _, err := pg.InsertTargetTrade(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.InsertTokenTrade(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.UpsertTokenFromTrade(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+	a, err1 := pg.ListTargetTrades(ctx, TradeFilter{Mint: "M"})
+	b, err2 := pg.ListTokenTrades(ctx, TradeFilter{Mint: "M"})
+	tok, _, err3 := pg.GetToken(ctx, "M")
+	if err1 != nil || err2 != nil || err3 != nil || a[0].QuoteMint != "Q" || b[0].QuoteMint != "Q" || tok.QuoteMint != "Q" {
+		t.Fatalf("quote mint lost: %+v %+v %+v %v %v %v", a, b, tok, err1, err2, err3)
 	}
 }
 

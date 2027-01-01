@@ -33,7 +33,7 @@ func (f *fakeReader) Read(_ context.Context, keys []string, _ time.Time) ([]Resu
 
 var t0 = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 
-func TestClassifyFlagsNonSOLOncePerMint(t *testing.T) {
+func TestClassifyFlagsUnreportedQuoteOncePerMint(t *testing.T) {
 	r := &fakeReader{accts: map[string]curve.Account{
 		"C1": {State: curve.State{VSol: 31, VTokens: 1.04e9}},
 		"C2": {State: curve.State{VSol: 5539, VTokens: 1.07e9}, QuoteMint: "WXMRyRZhsa19ety5erZhHg4N3xj3EVN92u94422teJp"},
@@ -43,7 +43,7 @@ func TestClassifyFlagsNonSOLOncePerMint(t *testing.T) {
 	sol := s.Classify(ctx, model.Trade{Mint: "M1", BondingCurveKey: "C1", IsTarget: true, Pool: "pump", ReceivedAt: t0})
 	odd := s.Classify(ctx, model.Trade{Mint: "M2", BondingCurveKey: "C2", IsTarget: true, Pool: "pump", ReceivedAt: t0})
 	again := s.Classify(ctx, model.Trade{Mint: "M2", BondingCurveKey: "C2", IsTarget: true, Pool: "pump", ReceivedAt: t0})
-	if sol.Pool != "pump" || odd.Pool != PoolNonSOL || again.Pool != PoolNonSOL {
+	if sol.Pool != "pump" || odd.Pool != model.PoolUnpriced || again.Pool != model.PoolUnpriced {
 		t.Fatalf("pools %s %s %s", sol.Pool, odd.Pool, again.Pool)
 	}
 	if r.calls != 2 {

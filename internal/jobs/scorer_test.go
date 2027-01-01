@@ -108,35 +108,6 @@ func TestDemotionRestartsHoldout(t *testing.T) {
 	}
 }
 
-func TestNonsolDrift(t *testing.T) {
-	split := t0
-	buys := func(n, off int, at time.Time) (ts []model.Trade) {
-		for i := range n {
-			pool := "pump"
-			if i < off {
-				pool = "nonsol"
-			}
-			ts = append(ts, model.Trade{Side: model.SideBuy, Mint: fmt.Sprint(at.Unix(), i), Pool: pool, ReceivedAt: at})
-		}
-		return ts
-	}
-	before, after := split.Add(-time.Hour), split.Add(time.Hour)
-	for _, c := range []struct {
-		name          string
-		prior, recent []model.Trade
-		want          bool
-	}{
-		{"moved off SOL", buys(10, 1, before), buys(10, 7, after), true},
-		{"always mixed", buys(10, 5, before), buys(10, 6, after), false},
-		{"too few coins", buys(10, 0, before), buys(4, 4, after), false},
-		{"one coin bought often", buys(10, 0, before), append(buys(5, 1, after), buys(1, 1, after)...), false},
-	} {
-		if got := nonsolDrift(append(c.prior, c.recent...), split); (got != "") != c.want {
-			t.Errorf("%s: %q", c.name, got)
-		}
-	}
-}
-
 func TestPaperDrift(t *testing.T) {
 	ctx := context.Background()
 	for usd, want := range map[float64]bool{-3: true, 1.5: false} {

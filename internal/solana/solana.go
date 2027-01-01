@@ -22,6 +22,9 @@ import (
 
 const LamportsPerSol = 1e9
 
+// WSOL is the mint of wrapped SOL.
+const WSOL = "So11111111111111111111111111111111111111112"
+
 type Keypair struct {
 	Private ed25519.PrivateKey
 	Public  ed25519.PublicKey
@@ -628,8 +631,8 @@ func (tx *FullTx) BalanceChange(owner, mint string) (BalanceChange, error) {
 	}
 	// Wrapped SOL kept in a token account is still the owner's SOL: a wallet that
 	// pays from it shows almost no native change.
-	if mint != wsolMint {
-		bc.SolDelta += sumTok(tx.Meta.PostToken, owner, wsolMint) - sumTok(tx.Meta.PreToken, owner, wsolMint)
+	if mint != WSOL {
+		bc.SolDelta += sumTok(tx.Meta.PostToken, owner, WSOL) - sumTok(tx.Meta.PreToken, owner, WSOL)
 	}
 	bc.TokenAfter = sumTok(tx.Meta.PostToken, owner, mint)
 	bc.TokenDelta = bc.TokenAfter - sumTok(tx.Meta.PreToken, owner, mint)
@@ -644,8 +647,6 @@ func (tx *FullTx) BalanceChange(owner, mint string) (BalanceChange, error) {
 	}
 	return bc, nil
 }
-
-const wsolMint = "So11111111111111111111111111111111111111112"
 
 type tokBal struct {
 	AccountIndex  int    `json:"accountIndex"`
