@@ -31,14 +31,15 @@ type CopyOnlyParams struct {
 	SolUSD    float64
 }
 
-type replayed struct {
-	mint       string
-	at, last   time.Time
-	cost, got  float64
-	bought     float64
+// Copy is one replayed copy of a coin.
+type Copy struct {
+	Mint      string
+	At, Last  time.Time // when they bought, and last sold
+	Cost, Got float64   // SOL
+	Sold      bool      // whole
+	Launch    bool      // they were the coin's first buyer
+
 	held       float64
-	sold       bool
-	launch     bool
 	unsureExit bool // sold somewhere we can't price
 }
 
@@ -46,7 +47,12 @@ type replayed struct {
 // fixed buy on its first buy of a coin, sells mirrored by percentage, a new copy once it
 // is out and buys again. What it never sold is worth nothing.
 func CopyOnly(trades []model.Trade, start, now time.Time, p CopyOnlyParams) model.CopyOnly {
-	out := model.CopyOnly{SizeUSD: p.SizeUSD, DelayS: p.DelayS, Premium: p.Premium, Days: now.Sub(start).Hours() / 24}
+	copies, leftOut := Replay(trades, start, now, p)
+	return Summarize(copies, leftOut, start, now, p)
+}
+
+// Replay returns the copies behind CopyOnly, in no order, and how many coins it left out.
+func Replay(trades []model.Trade, start, now time.Time, p CopyOnlyParams) (copies []Copy, leftOut int) {
 	by := map[string][]model.Trade{}
 	for _, t := range trades {
 		// The exit check's rows carry no amounts. Real sells decide what was sold.
@@ -54,31 +60,35 @@ func CopyOnly(trades []model.Trade, start, now time.Time, p CopyOnlyParams) mode
 			by[t.Mint] = append(by[t.Mint], t)
 		}
 	}
-	var copies []replayed
 	for _, ts := range by {
 		cs, whole := p.replayMint(ts)
 		copies = append(copies, cs...)
 		if !whole {
-			out.LeftOut++
+			leftOut++
 		}
 	}
+	return copies, leftOut
+}
 
+// Summarize is CopyOnly for copies already replayed, all opened in start..now.
+func Summarize(copies []Copy, leftOut int, start, now time.Time, p CopyOnlyParams) model.CopyOnly {
+	out := model.CopyOnly{SizeUSD: p.SizeUSD, DelayS: p.DelayS, Premium: p.Premium, Days: now.Sub(start).Hours() / 24, LeftOut: leftOut}
 	coins := map[string]float64{}
 	var holds []float64
 	fast, launch := 0, 0
 	half := start.Add(now.Sub(start) / 2)
 	for _, c := range copies {
-		pnl := (c.got - c.cost) * p.SolUSD
+		pnl := (c.Got - c.Cost) * p.SolUSD
 		out.PnlUSD += pnl
-		coins[c.mint] += pnl
-		if !c.at.Before(half) {
+		coins[c.Mint] += pnl
+		if !c.At.Before(half) {
 			out.LateUSD += pnl
 		}
-		if c.launch {
+		if c.Launch {
 			launch++
 		}
-		if c.sold {
-			hold := c.last.Sub(c.at)
+		if c.Sold {
+			hold := c.Last.Sub(c.At)
 			holds = append(holds, hold.Seconds())
 			if hold < fastHold {
 				fast++
@@ -123,7 +133,7 @@ func verdict(c model.CopyOnly) string {
 
 // replayMint copies one coin. whole is false when part of the coin's trades could not be
 // replayed: priced in another token, or already held when our record starts.
-func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []replayed, whole bool) {
+func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []Copy, whole bool) {
 	type step struct {
 		model.Trade
 		share float64 // of their holding sold
@@ -163,7 +173,7 @@ func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []replayed, whole bool
 	}
 
 	delay := time.Duration(p.DelayS)*time.Second + feedLag
-	var c *replayed
+	var c *Copy
 	for i, s := range steps {
 		if s.skip {
 			continue
@@ -181,8 +191,8 @@ func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []replayed, whole bool
 				whole = false
 				continue
 			}
-			c = &replayed{mint: s.Mint, at: s.ReceivedAt, cost: f.SolAmount, bought: f.Tokens, held: f.Tokens,
-				launch: !s.st.AMM && s.VSol-s.SolAmount <= launchVSol}
+			c = &Copy{Mint: s.Mint, At: s.ReceivedAt, Cost: f.SolAmount, held: f.Tokens,
+				Launch: !s.st.AMM && s.VSol-s.SolAmount <= launchVSol}
 			continue
 		}
 		if c == nil {
@@ -199,14 +209,14 @@ func (p CopyOnlyParams) replayMint(ts []model.Trade) (out []replayed, whole bool
 			}
 		}
 		if f, err := curve.Sell(shift(st, 1-exitDiscount), c.held*s.share, p.Fees); err == nil {
-			c.got += f.SolAmount
+			c.Got += f.SolAmount
 		} else {
 			c.unsureExit = true
 		}
 		c.held -= c.held * s.share
-		c.last = s.ReceivedAt
+		c.Last = s.ReceivedAt
 		if c.held <= wholeSellLeft {
-			c.sold = true
+			c.Sold = true
 			if c.unsureExit {
 				whole = false
 			} else {

@@ -87,17 +87,29 @@ func loadCopyCosts(ctx context.Context, st store.Store, c config.Config, now tim
 	return out, nil
 }
 
+// params is what copying wallet costs us, at the typical premium if we never copied it.
+func (c copyCosts) params(wallet string) compare.CopyOnlyParams {
+	p := c.CopyOnlyParams
+	p.Premium = c.typical
+	if v, ok := c.premium[wallet]; ok {
+		p.Premium = v
+	}
+	return p
+}
+
+// CopyParams gives the scorer's copy costs for any wallet. It only reads st.
+func CopyParams(ctx context.Context, st store.Store, c config.Config, now time.Time) (func(wallet string) compare.CopyOnlyParams, error) {
+	cost, err := loadCopyCosts(ctx, st, c, now)
+	return cost.params, err
+}
+
 // estimate replays the last 30 days of trades, or as many as the record covers. from is how
 // far back a scan read, zero if none did: then it starts at the first trade we have.
 func (c copyCosts) estimate(trades []model.Trade, from time.Time, wallet string, now time.Time) *model.CopyOnly {
 	if c.SizeUSD <= 0 || c.SolUSD <= 0 {
 		return nil
 	}
-	p := c.CopyOnlyParams
-	p.Premium = c.typical
-	if v, ok := c.premium[wallet]; ok {
-		p.Premium = v
-	}
+	p := c.params(wallet)
 	start := now.AddDate(0, 0, -copyOnlyDays)
 	if from.IsZero() {
 		from = now
