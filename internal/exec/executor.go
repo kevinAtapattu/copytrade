@@ -30,6 +30,14 @@ type Risk struct {
 	BuyMaxLag time.Duration
 	// DayLoc sets when the trading day (and the daily loss limit) resets. nil = UTC.
 	DayLoc *time.Location
+	// MaxMintUSD caps the money in one token across all wallets. 0 = no limit.
+	MaxMintUSD float64
+	// MaxDrawdown (fraction of the account: BankrollUSD plus peak P&L) turns the kill
+	// switch on when P&L falls that far below its peak. 0 = off.
+	BankrollUSD, MaxDrawdown float64
+	// LiveMinCopies: after this many closed copies in 14 days a wallet that lost us
+	// money overall goes back to the bench. 0 = off.
+	LiveMinCopies int
 }
 
 type Executor struct {
@@ -41,34 +49,52 @@ type Executor struct {
 	// Sync runs orders inline (replay/tests). Otherwise each (wallet, mint) gets its
 	// own ordered worker so a slow live tx never blocks the stream.
 	Sync bool
-	// A sell that fails is tried again every SellRetryEvery (default 10s) until the
-	// copy is closed or SellRetryFor (default 5m) has passed since the first try.
+	// A sell that fails is tried again every SellRetryEvery (default 10s), and less and
+	// less often once SellRetryFor (default 5m) has passed, until the copy is closed.
 	SellRetryEvery, SellRetryFor time.Duration
+	// Set by New for a journaled live trader: what became of orders it may have sent.
+	Journal  OrderJournal
+	Resolver Resolver
 
 	mu        sync.Mutex
 	curves    map[string]curve.State
 	migrated  map[string]bool
-	live      map[string]bool
+	live      map[string]model.Wallet
 	positions map[string]*model.LivePosition // by wallet|mint
-	inflight  map[string]bool                // buys reserved but not finished
+	orders    []*pending                     // owed or not stored yet, oldest first
 	workers   map[string]chan func()
 	killed    bool
-	stopping  map[string]bool
 	dayStart  time.Time
 	dayPnl    float64 // realized today
 	// dayStopped: the daily loss limit was hit today; no new buys until the day rolls.
 	dayStopped bool
-	lowSOL     string // why buys are paused for low SOL ("" = fine)
+	paused     map[string]string // why buys are paused, by who paused them
+	// stateErr: the last read or write of our own state failed, so the kill switch or
+	// limits may be out of date. No buys until Refresh succeeds.
+	stateErr error
+	unsaved  map[string]string // settings that failed to save
+	realized float64           // all-time realized USD
+	peak     float64           // highest total P&L, see checkDrawdownLocked
+	recheck  map[string]bool   // wallets with a newly closed copy to judge
 }
 
 func New(t Trader, st store.Store, b bus.Bus, p price.Source, r Risk) *Executor {
-	return &Executor{Trader: t, Store: st, Bus: b, Price: p, Risk: r,
-		curves: map[string]curve.State{}, migrated: map[string]bool{}, live: map[string]bool{},
-		positions: map[string]*model.LivePosition{}, inflight: map[string]bool{}, workers: map[string]chan func(){},
-		stopping: map[string]bool{}}
+	e := &Executor{Trader: t, Store: st, Bus: b, Price: p, Risk: r,
+		curves: map[string]curve.State{}, migrated: map[string]bool{}, live: map[string]model.Wallet{},
+		positions: map[string]*model.LivePosition{}, workers: map[string]chan func(){},
+		paused: map[string]string{}, unsaved: map[string]string{}, recheck: map[string]bool{}}
+	if l, ok := t.(*Live); ok && l.Journal != nil {
+		e.Journal, e.Resolver = l.Journal, l
+	}
+	return e
 }
 
 func pkey(wallet, mint string) string { return wallet + "|" + mint }
+
+func splitKey(k string) (wallet, mint string) {
+	wallet, mint, _ = strings.Cut(k, "|")
+	return wallet, mint
+}
 
 // sharedLocked: another copy (open or being bought) holds mint besides key k.
 func (e *Executor) sharedLocked(k, mint string) bool {
@@ -77,38 +103,86 @@ func (e *Executor) sharedLocked(k, mint string) bool {
 			return true
 		}
 	}
-	for o := range e.inflight {
-		if o != k && strings.HasSuffix(o, "|"+mint) {
+	for _, o := range e.orders {
+		if o.buy() && o.Fill == nil && o.Trade.Mint == mint && o.key() != k {
 			return true
 		}
 	}
 	return false
 }
 
-// Load restores open positions and today's realized PnL for this mode.
+// Load restores open positions, owed orders, today's realized PnL and the limits for
+// this mode. On error don't trade. Call ResumeOrders once the trader is set up.
 func (e *Executor) Load(ctx context.Context, now time.Time) error {
-	ps, err := e.Store.ListLivePositions(ctx, store.LiveFilter{Mode: e.Trader.Mode(), Since: now.AddDate(0, 0, -30)})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.loadOrdersLocked(ctx); err != nil { // first: may store positions
+		return err
+	}
+	ps, err := e.Store.ListLivePositions(ctx, store.LiveFilter{Mode: e.Trader.Mode()})
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.rollDay(now)
-	if v, _, err := e.Store.GetSetting(ctx, store.SettingDayStop); err == nil && v == e.dayKey() {
-		e.dayStopped = true
+	open, err := e.Store.ListLivePositions(ctx, store.LiveFilter{Mode: e.Trader.Mode(), OpenOnly: true})
+	if err != nil {
+		return err
 	}
-	for i := range ps {
-		p := ps[i]
-		if p.Status == model.PosOpen {
-			e.positions[pkey(p.Wallet, p.Mint)] = &p
-		} else if p.ClosedAt != nil && !p.ClosedAt.Before(e.dayStart) {
-			e.dayPnl += (p.ProceedsSol - p.CostSol) * p.SolUSD
+	e.rollDay(now)
+	v, _, err := e.Store.GetSetting(ctx, store.SettingDayStop)
+	if err != nil {
+		return err
+	}
+	e.dayStopped = v == e.dayKey()
+	for _, p := range ps {
+		if p.Status != model.PosOpen {
+			pnl := (p.ProceedsSol - p.CostSol) * p.SolUSD
+			e.realized += pnl
+			if p.ClosedAt != nil && !p.ClosedAt.Before(e.dayStart) {
+				e.dayPnl += pnl
+			}
 		}
 	}
-	return e.refreshLocked(ctx)
+	for i := range open {
+		p := &open[i]
+		k := pkey(p.Wallet, p.Mint)
+		if old := e.positions[k]; old != nil {
+			return fmt.Errorf("two open copies of %s for %s (%s, %s): close one by hand", p.Mint, p.Wallet, old.ID, p.ID)
+		}
+		e.positions[k] = p
+		// Last known price, so losses on open copies count before their next trade.
+		tok, ok, err := e.Store.GetToken(ctx, p.Mint)
+		if err != nil {
+			return err
+		}
+		if ok && model.Priced(tok.Pool) && tok.VSol > 0 && tok.VTokens > 0 {
+			e.curves[p.Mint] = curve.State{VSol: tok.VSol, VTokens: tok.VTokens, AMM: tok.Pool == model.PoolPumpSwap}
+		}
+	}
+	if err := e.checkJournalLocked(ctx); err != nil {
+		return err
+	}
+	if err := e.loadPeakLocked(ctx); err != nil {
+		return err
+	}
+	if err := e.refreshLocked(ctx); err != nil {
+		return err
+	}
+	e.checkLimitsLocked(ctx, now)
+	return nil
 }
 
-// Refresh reloads live wallets and the kill switch.
+// ResumeOrders picks up orders the last run left: finds out what the sent ones did and
+// sells what is still owed.
+func (e *Executor) ResumeOrders(ctx context.Context) {
+	e.mu.Lock()
+	left := append([]*pending(nil), e.orders...)
+	e.mu.Unlock()
+	for _, o := range left {
+		e.run(o.key(), func() { e.work(ctx, o) })
+	}
+}
+
+// Refresh reloads live wallets and the kill switch, and saves anything that failed to.
 func (e *Executor) Refresh(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -116,20 +190,49 @@ func (e *Executor) Refresh(ctx context.Context) error {
 }
 
 func (e *Executor) refreshLocked(ctx context.Context) error {
+	err := e.syncLocked(ctx)
+	e.stateErr = err
+	return err
+}
+
+func (e *Executor) syncLocked(ctx context.Context) error {
+	for k, v := range e.unsaved {
+		if err := e.saveLocked(ctx, k, v); err != nil {
+			return err
+		}
+	}
+	if err := e.storeFillsLocked(ctx); err != nil {
+		return err
+	}
+	if err := e.checkWalletsLocked(ctx, time.Now()); err != nil {
+		return err
+	}
 	ws, err := e.Store.ListWallets(ctx)
 	if err != nil {
 		return err
 	}
-	live := map[string]bool{}
+	live := map[string]model.Wallet{}
 	for _, w := range ws {
 		if w.Status == model.StatusLive {
-			live[w.Address] = true
+			live[w.Address] = w
 		}
 	}
 	e.live = live
-	v, _, err := e.Store.GetSetting(ctx, store.SettingKillSwitch)
-	e.killed = v == "on"
-	return err
+	return e.readKillLocked(ctx)
+}
+
+// readKillLocked keeps the last known state when the switch can't be read.
+func (e *Executor) readKillLocked(ctx context.Context) error {
+	if _, ok := e.unsaved[store.SettingKillSwitch]; ok {
+		return e.stateErr // we turned it on and couldn't save that yet
+	}
+	v, ok, err := e.Store.GetSetting(ctx, store.SettingKillSwitch)
+	if err != nil {
+		e.stateErr = err
+		return err
+	}
+	e.killed = ok && v != "off"
+	return nil
 }
 
 func (e *Executor) rollDay(now time.Time) {
@@ -139,7 +242,7 @@ func (e *Executor) rollDay(now time.Time) {
 	}
 	l := now.In(loc)
 	d := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, loc)
-	if !d.Equal(e.dayStart) {
+	if d.After(e.dayStart) { // a late event must not bring yesterday back and clear the stop
 		e.dayStart, e.dayPnl, e.dayStopped = d, 0, false
 	}
 }
@@ -149,18 +252,8 @@ func (e *Executor) dayKey() string {
 	return e.Trader.Mode() + ":" + e.dayStart.Format("2006-01-02")
 }
 
-// dayResultLocked is today's realized P&L plus open copies marked at the latest
-// price (what they have returned so far, partial sells included). A copy with no
-// price yet counts as even.
-func (e *Executor) dayResultLocked() float64 {
-	v := e.dayPnl
-	for _, p := range e.positions {
-		if st, ok := e.curves[p.Mint]; ok && st.VTokens > 0 {
-			v += (p.ProceedsSol + st.Price()*p.TokensHeld - p.CostSol) * p.SolUSD
-		}
-	}
-	return v
-}
+// dayResultLocked is today's realized P&L plus open copies at the latest price.
+func (e *Executor) dayResultLocked() float64 { return e.dayPnl + e.openPnlLocked() }
 
 // checkDayLocked trips the daily stop the moment today's result reaches the
 // limit, saves it so a restart keeps it, and announces it once.
@@ -173,9 +266,7 @@ func (e *Executor) checkDayLocked(ctx context.Context, now time.Time) {
 		return
 	}
 	e.dayStopped = true
-	if err := e.Store.SetSetting(ctx, store.SettingDayStop, e.dayKey()); err != nil {
-		slog.Warn("save daily stop", "err", err)
-	}
+	_ = e.saveLocked(ctx, store.SettingDayStop, e.dayKey())
 	day := e.dayStart.Format("2006-01-02")
 	msg := fmt.Sprintf("[%s] daily loss limit hit: %s today (limit -$%.0f). No new buys until midnight; open copies still follow their sells and the stop loss.",
 		strings.ToUpper(e.Trader.Mode()), usdStr(r), e.Risk.DailyLossUSD)
@@ -184,13 +275,21 @@ func (e *Executor) checkDayLocked(ctx context.Context, now time.Time) {
 		Data: map[string]any{"day": day, "result_usd": r}})
 }
 
+// PauseBuys refuses new buys for a reason, per source; "" resumes that source.
+// Sells always go on.
+func (e *Executor) PauseBuys(source, why string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if why == "" {
+		delete(e.paused, source)
+		return
+	}
+	e.paused[source] = why
+}
+
 // SetLowBalance pauses buys while the wallet can't pay for one more buy and the
 // exits of everything open; "" resumes.
-func (e *Executor) SetLowBalance(why string) {
-	e.mu.Lock()
-	e.lowSOL = why
-	e.mu.Unlock()
-}
+func (e *Executor) SetLowBalance(why string) { e.PauseBuys("balance", why) }
 
 func usdStr(v float64) string {
 	if v < 0 {
@@ -221,75 +320,101 @@ func (e *Executor) HandleTrade(ctx context.Context, t model.Trade) {
 	case t.VSol > 0 && t.VTokens > 0 && !e.curves[t.Mint].AMM:
 		e.curves[t.Mint] = curve.State{VSol: t.VSol, VTokens: t.VTokens}
 	}
-	var jobs []func()
+	type job struct {
+		key string // the position's worker, so orders for one copy never overlap
+		fn  func()
+	}
+	var jobs []job
 
 	// Stop-loss on every price update for mints we hold.
 	if st, ok := e.curves[t.Mint]; ok && e.Risk.StopLossPct > 0 {
 		for k, p := range e.positions {
-			if p.Mint != t.Mint || e.stopping[k] || p.TokensHeld <= 0 {
+			if p.Mint != t.Mint || p.TokensHeld <= 0 {
 				continue
 			}
 			value := st.Price() * p.TokensHeld
 			basis := p.CostSol - p.ProceedsSol
 			if basis > 0 && value <= basis*(1-e.Risk.StopLossPct/100) {
-				e.stopping[k] = true
-				pos := p
-				jobs = append(jobs, func() { e.sell(ctx, pos, 100, "stop_loss", t) })
+				if fn := e.addSellLocked(ctx, p.ID, k, 100, "stop_loss", p.SolUSD, t, false); fn != nil {
+					jobs = append(jobs, job{k, fn})
+				}
 			}
 		}
 	}
 
 	if t.IsTarget {
 		k := pkey(t.Trader, t.Mint)
+		pos, buying := e.positions[k], e.buyingLocked(k)
 		switch {
 		case t.Side == model.SideBuy:
-			if !e.live[t.Trader] {
-				break
+			if _, live := e.live[t.Trader]; !live || pos != nil || buying != nil {
+				break // fixed size: one position per wallet+token
 			}
-			if reason := e.buyBlockLocked(k, t); reason == "" {
-				e.inflight[k] = true
-				jobs = append(jobs, func() { e.buy(ctx, t) })
-			} else if reason != "skip" {
-				jobs = append(jobs, func() { e.reject(ctx, t, reason) })
+			reason := e.buyStopLocked(k, t)
+			if reason == "" {
+				fn, err := e.addBuyLocked(ctx, t)
+				if err == nil {
+					jobs = append(jobs, job{k, fn})
+					break
+				}
+				reason = "order not saved: " + err.Error()
 			}
+			jobs = append(jobs, job{k, func() { e.reject(ctx, t, reason) }})
 		// Sells are copied whatever the wallet's status now: a copy we hold must
 		// still exit with them after a demotion.
-		case e.positions[k] != nil && !e.stopping[k]:
-			pct := sim.SellFraction(t) * 100
-			pos := e.positions[k]
-			jobs = append(jobs, func() { e.sell(ctx, pos, pct, "copy", t) })
-		case e.inflight[k]:
+		case pos != nil:
+			if fn := e.addSellLocked(ctx, pos.ID, k, sim.SellFraction(t)*100, "copy", pos.SolUSD, t, true); fn != nil {
+				jobs = append(jobs, job{k, fn})
+			}
+		case buying != nil:
 			// They sold while our buy was still landing. The job runs on the same
 			// worker after the buy, so it sells whatever the buy got.
-			pct := sim.SellFraction(t) * 100
-			jobs = append(jobs, func() { e.sellAfterBuy(ctx, k, pct, t) })
+			if fn := e.addSellLocked(ctx, buying.PositionID, k, sim.SellFraction(t)*100, "copy", buying.SolUSD, t, true); fn != nil {
+				jobs = append(jobs, job{k, fn})
+			}
 		}
 	}
-	e.checkDayLocked(ctx, t.ReceivedAt)
+	e.checkLimitsLocked(ctx, t.ReceivedAt)
 	e.mu.Unlock()
 
 	for _, j := range jobs {
-		e.run(pkey(t.Trader, t.Mint), j)
+		e.run(j.key, j.fn)
 	}
 }
 
-// buyBlockLocked returns "" if a buy may go ahead, "skip" to ignore silently, or a rejection reason.
-func (e *Executor) buyBlockLocked(k string, t model.Trade) string {
+// buyStopLocked returns why a buy for k may not go out now, "" if it may. Checked when
+// the trade arrives and again right before sending.
+func (e *Executor) buyStopLocked(k string, t model.Trade) string {
+	open := 0
+	for o := range e.positions {
+		if o != k {
+			open++
+		}
+	}
+	for _, o := range e.orders {
+		if o.buy() && o.Fill == nil && o.key() != k {
+			open++
+		}
+	}
 	switch {
-	case e.positions[k] != nil || e.inflight[k]:
-		return "skip" // fixed size: one position per wallet+token
+	case e.stateErr != nil:
+		return "can't read or save the safety settings: " + e.stateErr.Error()
 	case e.killed:
 		return "kill switch on"
 	case e.migrated[t.Mint]:
 		return "not on a SOL bonding curve (migrated or non-SOL quote)"
 	case e.Risk.MinTargetSol > 0 && t.SolAmount < e.Risk.MinTargetSol:
 		return fmt.Sprintf("their buy was only %.3f SOL (we copy %.2f SOL+)", t.SolAmount, e.Risk.MinTargetSol)
-	case e.Risk.MaxOpenPositions > 0 && len(e.positions)+len(e.inflight) >= e.Risk.MaxOpenPositions:
+	case e.Risk.MaxOpenPositions > 0 && open >= e.Risk.MaxOpenPositions:
 		return fmt.Sprintf("max open positions (%d)", e.Risk.MaxOpenPositions)
 	case e.dayStopped:
 		return fmt.Sprintf("stopped for today: lost more than the $%.0f daily limit", e.Risk.DailyLossUSD)
-	case e.lowSOL != "":
-		return e.lowSOL
+	}
+	for _, why := range e.paused {
+		return why
+	}
+	if in := e.mintUSDLocked(k, t.Mint); e.Risk.MaxMintUSD > 0 && in+e.Risk.SizeUSD > e.Risk.MaxMintUSD {
+		return fmt.Sprintf("already $%.2f in this token (max $%.0f per token)", in, e.Risk.MaxMintUSD)
 	}
 	if _, ok := e.curves[t.Mint]; !ok {
 		return "no curve state"
@@ -321,14 +446,24 @@ func (e *Executor) worker(_ string, ch chan func()) {
 	}
 }
 
-func (e *Executor) buy(ctx context.Context, t model.Trade) {
-	k := pkey(t.Trader, t.Mint)
-	defer func() {
+// buy sends one reserved buy.
+func (e *Executor) buy(ctx context.Context, o *pending) {
+	t, k := o.Trade, o.key()
+	// It may have waited in the queue, so ask again, and before every resend.
+	stop := func() error {
 		e.mu.Lock()
-		delete(e.inflight, k)
-		e.mu.Unlock()
-	}()
-	solUSD := e.Price.SOLUSD()
+		defer e.mu.Unlock()
+		if err := e.readKillLocked(ctx); err != nil {
+			return fmt.Errorf("can't read the kill switch: %w", err)
+		}
+		if _, live := e.live[t.Trader]; !live {
+			return errors.New("wallet is no longer live")
+		}
+		if why := e.buyStopLocked(k, t); why != "" {
+			return errors.New(why)
+		}
+		return nil
+	}
 	e.mu.Lock()
 	st := e.curves[t.Mint]
 	e.mu.Unlock()
@@ -336,182 +471,79 @@ func (e *Executor) buy(ctx context.Context, t model.Trade) {
 	if e.Sync {
 		sent = t.ReceivedAt
 	}
-	o := Order{Mint: t.Mint, Side: model.SideBuy, SolIn: e.Risk.SizeUSD / solUSD, State: st, At: t.ReceivedAt}
+	ord := Order{ID: o.ID, Key: k, Meta: o.meta(), Mint: t.Mint, Side: model.SideBuy, SolIn: e.Risk.SizeUSD / o.SolUSD, State: st, At: t.ReceivedAt, Abort: stop}
+	if t.SolAmount > 0 && t.TokenAmount > 0 {
+		ord.RefPrice = t.SolAmount / t.TokenAmount
+	}
+	err := stop()
 	if e.Risk.BuyMaxLag > 0 && !e.Sync {
-		o.Deadline = t.ReceivedAt.Add(e.Risk.BuyMaxLag)
-		if late := tooLate(o, sent); late != nil {
-			e.reject(ctx, t, late.Error()) // queued behind other work for too long: nothing sent
-			return
+		ord.Deadline = t.ReceivedAt.Add(e.Risk.BuyMaxLag)
+		if late := tooLate(ord, sent); late != nil {
+			err = late // queued behind other work for too long: nothing sent
 		}
 	}
-	res, err := e.Trader.Execute(ctx, o)
-	f := model.LiveFill{ID: sim.ID(e.Trader.Mode(), t.Signature, "buy"), Mode: e.Trader.Mode(), TargetSig: t.Signature,
-		Wallet: t.Trader, Mint: t.Mint, Side: model.SideBuy, Reason: "copy", TargetAt: t.ReceivedAt, SentAt: sent,
-		Signature: res.Signature, Attempts: res.Attempts, SolUSD: solUSD}
-	if err != nil || res.Tokens <= 0 {
-		if err == nil {
-			err = fmt.Errorf("no tokens received")
-		}
-		f.Status, f.Error = "failed", err.Error()
-		e.record(ctx, f, nil)
+	if err != nil {
+		e.mu.Lock()
+		_ = e.dropLocked(ctx, o)
+		e.mu.Unlock()
+		e.reject(ctx, t, err.Error())
 		return
 	}
-	at := res.FilledAt
-	f.Status, f.FilledAt, f.SolAmount, f.TokenAmount, f.FeesSol = "filled", &at, res.SolAmount, res.Tokens, res.FeesSol
-	f.FillPrice = res.SolAmount / res.Tokens
-	p := &model.LivePosition{ID: sim.ID("lpos", e.Trader.Mode(), t.Signature), Mode: e.Trader.Mode(), Wallet: t.Trader,
-		Mint: t.Mint, OpenedAt: at, Status: model.PosOpen, CostSol: res.SolAmount, TokensHeld: res.Tokens,
-		EntryPrice: f.FillPrice, SolUSD: solUSD}
-	f.PositionID = p.ID
-	e.mu.Lock()
-	e.positions[k] = p
-	e.mu.Unlock()
-	e.record(ctx, f, p)
+	res, err := e.Trader.Execute(ctx, ord)
+	e.finish(ctx, o, sent, res, err)
 }
 
-// sellAfterBuy copies a sell that arrived while our buy was in flight, if the
-// buy got us a position.
-func (e *Executor) sellAfterBuy(ctx context.Context, k string, pct float64, t model.Trade) {
+// sell sends one owed sell, sized off what the copy holds now.
+func (e *Executor) sell(ctx context.Context, o *pending) {
+	k := o.key()
 	e.mu.Lock()
 	p := e.positions[k]
-	if p == nil || e.stopping[k] {
+	if p == nil || p.ID != o.PositionID || p.TokensHeld <= 0 {
+		if b := e.buyingLocked(k); b != nil && b.PositionID == o.PositionID {
+			e.retryLaterLocked(ctx, o) // our buy may still turn out to have landed
+		} else {
+			_ = e.dropLocked(ctx, o) // nothing left to sell
+		}
 		e.mu.Unlock()
 		return
 	}
-	if pct >= 99.9 {
-		e.stopping[k] = true
-	}
-	e.mu.Unlock()
-	e.sell(ctx, p, pct, "copy", t)
-}
-
-func (e *Executor) sell(ctx context.Context, p *model.LivePosition, pct float64, reason string, t model.Trade) {
-	k := pkey(p.Wallet, p.Mint)
-	e.mu.Lock()
-	st := e.curves[p.Mint]
-	tokens := p.TokensHeld * pct / 100
-	if pct >= 99.9 {
+	mint := p.Mint
+	st := e.curves[mint]
+	tokens, sellPct := p.TokensHeld*o.Pct/100, o.Pct
+	if o.full() {
 		tokens = p.TokensHeld
 	}
 	// Two wallets we copy can buy the same token; our balance then holds both
 	// copies. A percent of the balance would sell the other copy too, so sell
 	// this copy's exact token count instead.
-	sellPct := pct
-	if e.sharedLocked(k, p.Mint) {
+	if e.sharedLocked(k, mint) {
 		sellPct = 0
 	}
+	meta := o.meta()
 	e.mu.Unlock()
-	if tokens <= 0 {
-		return
-	}
 	if !st.AMM && e.Store != nil {
 		// No PumpSwap trade seen since start (or the token migrated meanwhile): the
 		// stored pool says where it trades now, so the sell isn't built for a
 		// completed bonding curve.
-		if tok, ok, err := e.Store.GetToken(ctx, p.Mint); err == nil && ok && tok.Pool == model.PoolPumpSwap {
+		if tok, ok, err := e.Store.GetToken(ctx, mint); err == nil && ok && tok.Pool == model.PoolPumpSwap {
 			st.AMM = true
 		}
 	}
 	sent := time.Now()
 	if e.Sync {
-		sent = t.ReceivedAt
+		sent = o.Trade.ReceivedAt
 	}
-	res, err := e.Trader.Execute(ctx, Order{Mint: p.Mint, Side: model.SideSell, Tokens: tokens, SellPct: sellPct, State: st, At: t.ReceivedAt})
-	f := model.LiveFill{ID: sim.ID(e.Trader.Mode(), t.Signature, p.ID, reason), PositionID: p.ID, Mode: e.Trader.Mode(),
-		TargetSig: t.Signature, Wallet: p.Wallet, Mint: p.Mint, Side: model.SideSell, Reason: reason, TargetAt: t.ReceivedAt,
-		SentAt: sent, Signature: res.Signature, Attempts: res.Attempts, SolUSD: p.SolUSD}
-	e.mu.Lock()
-	defer func() {
-		delete(e.stopping, k)
-		e.mu.Unlock()
-	}()
-	if err != nil {
-		f.Status, f.Error = "failed", err.Error()
-		e.recordLocked(ctx, f, nil)
-		e.retrySellLocked(ctx, p, pct, reason, t, err)
-		return
-	}
-	at := res.FilledAt
-	f.Status, f.FilledAt, f.SolAmount, f.TokenAmount, f.FeesSol = "filled", &at, res.SolAmount, res.Tokens, res.FeesSol
-	if res.Tokens > 0 {
-		f.FillPrice = res.SolAmount / res.Tokens
-	}
-	p.ProceedsSol += res.SolAmount
-	p.TokensHeld -= res.Tokens
-	if p.TokensHeld < 1e-6 || pct >= 99.9 {
-		p.TokensHeld = 0
-		p.Status = model.PosClosed
-		p.ClosedAt = &at
-		delete(e.positions, k)
-		e.rollDay(at)
-		e.dayPnl += (p.ProceedsSol - p.CostSol) * p.SolUSD
-	}
-	e.checkDayLocked(ctx, at)
-	snap := *p
-	e.recordLocked(ctx, f, &snap)
-}
-
-// retrySellLocked schedules another try of a failed sell, so a copy isn't left
-// holding a token the wallet already sold (Nov 18: a sell failed 3 times and sat
-// 22 minutes). Not when the tx may have landed: selling again could sell twice.
-// Each retry is a fresh order on the position's worker, after the previous order
-// failed or expired. Caller holds e.mu.
-func (e *Executor) retrySellLocked(ctx context.Context, p *model.LivePosition, pct float64, reason string, t model.Trade, err error) {
-	msg := err.Error()
-	if strings.Contains(msg, "confirmed but could not read fill") || strings.Contains(msg, "confirmation timed out") {
-		return
-	}
-	every, limit := e.SellRetryEvery, e.SellRetryFor
-	if every <= 0 {
-		every = 10 * time.Second
-	}
-	if limit <= 0 {
-		limit = 5 * time.Minute
-	}
-	first := time.Now() // wall clock: the window is real time even in replays
-	if orig, ok := retryStart(t.Signature); ok {
-		first = orig
-	}
-	if time.Since(first) > limit {
-		slog.Warn("giving up on retrying a failed sell", "mint", p.Mint, "since", first)
-		return
-	}
-	id, k := p.ID, pkey(p.Wallet, p.Mint)
-	time.AfterFunc(every, func() {
-		e.mu.Lock()
-		pos := e.positions[k]
-		if pos == nil || pos.ID != id || e.stopping[k] {
-			e.mu.Unlock()
-			return // closed or another full sell is running
-		}
-		if pct >= 99.9 {
-			e.stopping[k] = true
-		}
-		e.mu.Unlock()
-		now := time.Now()
-		rt := t
-		rt.Signature = fmt.Sprintf("retry:%d:%d:%s", first.UnixNano(), now.UnixNano(), id)
-		rt.ReceivedAt = now
-		slog.Info("retrying failed sell", "mint", pos.Mint, "reason", reason)
-		e.run(k, func() { e.sell(ctx, pos, pct, reason, rt) })
-	})
-}
-
-// retryStart reads when the first try of a retried sell happened.
-func retryStart(sig string) (time.Time, bool) {
-	var first, now int64
-	var id string
-	if n, _ := fmt.Sscanf(strings.ReplaceAll(sig, ":", " "), "retry %d %d %s", &first, &now, &id); n < 2 {
-		return time.Time{}, false
-	}
-	return time.Unix(0, first), true
+	res, err := e.Trader.Execute(ctx, Order{ID: o.ID, Key: k, Meta: meta, Mint: mint, Side: model.SideSell, Tokens: tokens, SellPct: sellPct,
+		State: st, At: o.Trade.ReceivedAt})
+	e.finish(ctx, o, sent, res, err)
 }
 
 // ManualSell sells pct of an open position now, at the market, when you ask from
 // the dashboard (taking profit before the wallet sells). Later copy sells size
 // off what is left, so after a half sell the wallet's next 50% sell sells half
 // of the remaining half. A full manual sell blocks copy sells while it runs,
-// like a stop-loss.
+// like a stop-loss. A partial one is refused while another sell is running, so a
+// double click can't sell twice.
 func (e *Executor) ManualSell(ctx context.Context, id string, pct float64, now time.Time) error {
 	if pct <= 0 || pct > 100 {
 		return fmt.Errorf("sell percent %v is out of range", pct)
@@ -525,21 +557,23 @@ func (e *Executor) ManualSell(ctx context.Context, id string, pct float64, now t
 			break
 		}
 	}
-	switch {
-	case pos == nil:
+	if pos == nil {
 		e.mu.Unlock()
 		return errors.New("position is not open")
-	case e.stopping[k]:
+	}
+	full, selling := e.sellingLocked(id)
+	if pct < 99.9 && selling {
+		e.mu.Unlock()
+		return errors.New("a sell of this position is already running")
+	}
+	if full != nil && !full.waiting {
 		e.mu.Unlock()
 		return errors.New("a full sell of this position is already running")
 	}
-	if pct >= 99.9 {
-		e.stopping[k] = true
-	}
+	t := model.Trade{Signature: fmt.Sprintf("manual:%s:%d", id, now.UnixNano()), ReceivedAt: now}
+	fn := e.addSellLocked(ctx, id, k, pct, "manual", pos.SolUSD, t, true)
 	e.mu.Unlock()
-	t := model.Trade{Signature: fmt.Sprintf("manual:%s:%d", id, now.UnixNano()), Mint: pos.Mint, Trader: pos.Wallet,
-		Side: model.SideSell, ReceivedAt: now}
-	e.run(k, func() { e.sell(ctx, pos, pct, "manual", t) })
+	e.run(k, fn)
 	return nil
 }
 
@@ -547,30 +581,21 @@ func (e *Executor) reject(ctx context.Context, t model.Trade, reason string) {
 	f := model.LiveFill{ID: sim.ID(e.Trader.Mode(), t.Signature, "buy"), Mode: e.Trader.Mode(), TargetSig: t.Signature,
 		Wallet: t.Trader, Mint: t.Mint, Side: model.SideBuy, Reason: "copy", TargetAt: t.ReceivedAt, SentAt: t.ReceivedAt,
 		Status: "rejected", Error: reason}
-	e.record(ctx, f, nil)
-}
-
-func (e *Executor) record(ctx context.Context, f model.LiveFill, p *model.LivePosition) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var snap *model.LivePosition
-	if p != nil {
-		s := *p
-		snap = &s
-	}
-	e.recordLocked(ctx, f, snap)
+	e.recordLocked(ctx, f)
 }
 
-// recordLocked persists and announces a fill. Caller holds e.mu (store calls are quick).
-func (e *Executor) recordLocked(ctx context.Context, f model.LiveFill, p *model.LivePosition) {
+// recordLocked stores and announces a try that didn't fill. Caller holds e.mu (store
+// calls are quick).
+func (e *Executor) recordLocked(ctx context.Context, f model.LiveFill) {
 	if err := e.Store.InsertLiveFill(ctx, f); err != nil {
 		slog.Warn("insert live fill", "err", err)
 	}
-	if p != nil {
-		if err := e.Store.UpsertLivePosition(ctx, *p); err != nil {
-			slog.Warn("upsert live position", "err", err)
-		}
-	}
+	e.announceLocked(ctx, f, nil)
+}
+
+func (e *Executor) announceLocked(ctx context.Context, f model.LiveFill, p *model.LivePosition) {
 	kind := "live_fill"
 	msg := fmt.Sprintf("[%s] %s %s %s: %s", f.Mode, f.Side, short(f.Mint), f.Status, fmtFill(f))
 	if f.Status == "failed" {

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ func trd(sig, trader, mint, side string, vsol float64, at time.Duration, target 
 		Pool: "pump", ReceivedAt: t0.Add(at), IsTarget: target, TokenAmount: tokAmt, NewTokenBalance: newBal}
 }
 
-func fills(st *store.Memory) map[string]int {
+func fills(st store.Store) map[string]int {
 	fs, _ := st.ListLiveFills(context.Background(), store.LiveFilter{})
 	m := map[string]int{}
 	for _, f := range fs {
@@ -160,6 +161,8 @@ func TestDailyLossLimit(t *testing.T) {
 
 // ---- live trader against fake PumpPortal + RPC
 
+const txMint = "11111111111111111111111111111111" // the second key of unsignedTx
+
 func unsignedTx(signer []byte) []byte {
 	msg := []byte{0x80, 1, 0, 1, 2}
 	msg = append(msg, signer...)
@@ -209,7 +212,7 @@ func TestLiveTraderBuildSignSendConfirm(t *testing.T) {
 			reply(map[string]any{"blockTime": 1, "meta": map[string]any{
 				"fee": 5000, "preBalances": []uint64{1_000_000_000}, "postBalances": []uint64{833_000_000},
 				"preTokenBalances":  []any{},
-				"postTokenBalances": []any{map[string]any{"mint": "MINT", "owner": owner, "uiTokenAmount": map[string]any{"uiAmountString": "4500000"}}},
+				"postTokenBalances": []any{map[string]any{"mint": txMint, "owner": owner, "uiTokenAmount": map[string]any{"uiAmountString": "4500000"}}},
 			}, "transaction": map[string]any{"message": map[string]any{"accountKeys": []any{map[string]any{"pubkey": owner}}}}})
 		}
 	}))
@@ -217,7 +220,7 @@ func TestLiveTraderBuildSignSendConfirm(t *testing.T) {
 
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, SlippagePct: 15, PriorityFee: 0.0005,
 		MaxAttempts: 3, HTTP: http.DefaultClient}
-	res, err := l.Execute(context.Background(), Order{Mint: "MINT", Side: "buy", SolIn: 0.1667})
+	res, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1667})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,13 +258,13 @@ func TestLiveRetriesOnOnchainFailure(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&req)
 		res := any("sig")
 		if req.Method == "getSignatureStatuses" {
-			res = map[string]any{"value": []any{map[string]any{"err": map[string]any{"InstructionError": []any{0, "Custom"}}}}}
+			res = map[string]any{"value": []any{map[string]any{"confirmationStatus": "confirmed", "err": map[string]any{"InstructionError": []any{0, "Custom"}}}}}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
 	}))
 	defer rpc.Close()
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, MaxAttempts: 3, HTTP: http.DefaultClient}
-	_, err := l.Execute(context.Background(), Order{Mint: "M", Side: "buy", SolIn: 0.1})
+	_, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1})
 	if err == nil || !strings.Contains(err.Error(), "failed on-chain") || builds.Load() != 3 {
 		t.Fatalf("err %v builds %d (want 3 fresh builds)", err, builds.Load())
 	}
@@ -298,7 +301,7 @@ func TestLiveTransportErrorWaitsForExpiryBeforeRetry(t *testing.T) {
 	defer rpc.Close()
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, MaxAttempts: 2, HTTP: http.DefaultClient,
 		ConfirmWait: 50 * time.Millisecond}
-	_, err := l.Execute(context.Background(), Order{Mint: "M", Side: "buy", SolIn: 0.1})
+	_, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1})
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -478,7 +481,7 @@ func TestLiveBuyDeadline(t *testing.T) {
 	defer rpc.Close()
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, MaxAttempts: 3, HTTP: http.DefaultClient}
 	now := time.Now()
-	_, err := l.Execute(context.Background(), Order{Mint: "MINT", Side: "buy", SolIn: 0.1, At: now.Add(-7 * time.Second), Deadline: now.Add(3 * time.Second)})
+	_, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1, At: now.Add(-7 * time.Second), Deadline: now.Add(3 * time.Second)})
 	if !errors.Is(err, ErrTooLate) {
 		t.Fatalf("never landed before the deadline: want too late, got %v", err)
 	}
@@ -491,7 +494,7 @@ func TestLiveBuyDeadline(t *testing.T) {
 	if builds.Load() != 1 {
 		t.Fatalf("built %d times: no retry after the deadline", builds.Load())
 	}
-	_, err = l.Execute(context.Background(), Order{Mint: "MINT", Side: "buy", SolIn: 0.1, At: now.Add(-20 * time.Second), Deadline: now.Add(-10 * time.Second)})
+	_, err = l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1, At: now.Add(-20 * time.Second), Deadline: now.Add(-10 * time.Second)})
 	if !errors.Is(err, ErrTooLate) || builds.Load() != 1 {
 		t.Fatalf("already late: want nothing built, got %v (builds %d)", err, builds.Load())
 	}
@@ -531,6 +534,18 @@ func TestJitoBundleFallsBackToNormalTx(t *testing.T) {
 	}
 }
 
+// queued reserves a buy as HandleTrade does and returns the job that sends it.
+func queued(t *testing.T, ex *Executor, tr model.Trade) func() {
+	t.Helper()
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	fn, err := ex.addBuyLocked(context.Background(), tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fn
+}
+
 // A buy that sat in the queue past the limit is rejected without sending anything.
 func TestExecutorRejectsLateBuy(t *testing.T) {
 	ex, st := setup(t, Risk{SizeUSD: 25, MaxOpenPositions: 5, BuyMaxLag: 10 * time.Second})
@@ -543,13 +558,13 @@ func TestExecutorRejectsLateBuy(t *testing.T) {
 	ex.mu.Lock()
 	ex.curves["MINT"] = curve.State{VSol: 30, VTokens: 32.19e9 / 30}
 	ex.mu.Unlock()
-	ex.buy(ctx, tr)
+	queued(t, ex, tr)()
 	fs, _ := st.ListLiveFills(ctx, store.LiveFilter{})
 	if len(rec.orders) != 0 || len(fs) != 1 || fs[0].Status != "rejected" || !strings.Contains(fs[0].Error, "too late") {
 		t.Fatalf("orders %d fills %+v", len(rec.orders), fs)
 	}
 	tr.Signature, tr.ReceivedAt = "S2", time.Now()
-	ex.buy(ctx, tr)
+	queued(t, ex, tr)()
 	if len(rec.orders) != 1 || rec.orders[0].Deadline.IsZero() {
 		t.Fatalf("fresh buy should go out with a deadline: %+v", rec.orders)
 	}
@@ -698,7 +713,7 @@ func TestBuyNotSentWithoutShortBlockhash(t *testing.T) {
 	defer rpc.Close()
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, MaxAttempts: 3, HTTP: http.DefaultClient}
 	now := time.Now()
-	_, err := l.Execute(context.Background(), Order{Mint: "M", Side: "buy", SolIn: 0.1, At: now, Deadline: now.Add(1500 * time.Millisecond)})
+	_, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1, At: now, Deadline: now.Add(1500 * time.Millisecond)})
 	if err == nil || sends.Load() != 0 {
 		t.Fatalf("sent %d without a short-lived blockhash (err %v)", sends.Load(), err)
 	}
@@ -755,7 +770,7 @@ func TestBundleAlsoSentByRPCAndResent(t *testing.T) {
 	defer rpc.Close()
 	l := &Live{Key: kp, RPC: solana.NewRPC(rpc.URL), TradeURL: pp.URL, JitoURL: jito.URL, JitoTipSol: 0.0001,
 		MaxAttempts: 1, ConfirmWait: 2500 * time.Millisecond, HTTP: http.DefaultClient}
-	res, err := l.Execute(context.Background(), Order{Mint: "M", Side: "buy", SolIn: 0.1})
+	res, err := l.Execute(context.Background(), Order{Mint: txMint, Side: "buy", SolIn: 0.1})
 	if err == nil || !strings.Contains(err.Error(), "jito bundle BUNDLE1: Failed") {
 		t.Fatalf("want the bundle's status in the error, got %v", err)
 	}
@@ -828,32 +843,40 @@ func TestFailedSellIsRetried(t *testing.T) {
 		t.Fatalf("want 2 failed tries then a fill and the copy closed: %v (open %d)", f, ex.OpenCount())
 	}
 
-	// Landed but unreadable: never sold again.
+	// May have landed: never sold again until the trader knows.
 	ex2, st2 := setup(t, Risk{SizeUSD: 25, MaxOpenPositions: 5})
 	ex2.SellRetryEvery = 20 * time.Millisecond
 	ex2.HandleTrade(ctx, trd("a", "LIVE", "M1", "buy", 40, 0, true, 1e6, 1e6))
-	ex2.Trader = errTrader{errors.New("confirmed but could not read fill: rpc down")}
+	n := 0
+	ex2.Trader = errTrader{&n, fmt.Errorf("%w: rpc down", ErrUncertain)}
+	ex2.Resolver = &resolves{err: ErrUncertain}
 	ex2.HandleTrade(ctx, trd("b", "LIVE", "M1", "sell", 40, time.Second, true, 1e6, 0))
 	time.Sleep(150 * time.Millisecond)
-	if f := fills(st2); f["sell:failed"] != 1 {
-		t.Fatalf("a sell that may have landed was retried: %v", f)
+	if f := fills(st2); n != 1 || f["sell:failed"] != 0 || ex2.OpenCount() != 1 {
+		t.Fatalf("a sell that may have landed was sent %d times: %v", n, f)
 	}
 
-	// Always failing: stops after the window.
+	// Always failing: slows down after the window, but never gives up.
 	ex3, st3 := setup(t, Risk{SizeUSD: 25, MaxOpenPositions: 5})
 	ex3.HandleTrade(ctx, trd("a", "LIVE", "M1", "buy", 40, 0, true, 1e6, 1e6))
 	ex3.Trader = &flaky{Paper: ex3.Trader.(Paper), fails: 1 << 30}
-	ex3.SellRetryEvery, ex3.SellRetryFor = 20*time.Millisecond, 100*time.Millisecond
+	ex3.SellRetryEvery, ex3.SellRetryFor = 10*time.Millisecond, 100*time.Millisecond
 	ex3.HandleTrade(ctx, trd("b", "LIVE", "M1", "sell", 40, time.Second, true, 1e6, 0))
-	time.Sleep(400 * time.Millisecond)
-	n := fills(st3)["sell:failed"]
-	time.Sleep(200 * time.Millisecond)
-	if n2 := fills(st3)["sell:failed"]; n < 3 || n2 != n || n > 10 {
-		t.Fatalf("retries %d then %d: want a few, then none", n, n2)
+	time.Sleep(600 * time.Millisecond)
+	if n := fills(st3)["sell:failed"]; n < 4 || n > 20 {
+		t.Fatalf("%d tries in 600ms: want about 10 fast ones and a few slow ones", n)
+	}
+	ex3.mu.Lock()
+	defer ex3.mu.Unlock()
+	if len(ex3.orders) != 1 {
+		t.Fatalf("the sell is no longer owed: %+v", ex3.orders)
 	}
 }
 
-type errTrader struct{ err error }
+type errTrader struct {
+	n   *int
+	err error
+}
 
-func (e errTrader) Execute(context.Context, Order) (Result, error) { return Result{}, e.err }
+func (e errTrader) Execute(context.Context, Order) (Result, error) { *e.n++; return Result{}, e.err }
 func (errTrader) Mode() string                                     { return "paper" }

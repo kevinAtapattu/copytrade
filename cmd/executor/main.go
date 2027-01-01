@@ -28,6 +28,7 @@ func main() {
 		SizeUSD: c.ExecSizeUSD, MaxOpenPositions: c.MaxOpenPositions, StopLossPct: c.StopLossPct, DailyLossUSD: c.DailyLossLimitUSD,
 		MinTargetSol: c.MinTargetBuySol,
 		BuyMaxLag:    c.ExecBuyMaxLag, DayLoc: dayLoc(c.AlertTZ),
+		MaxMintUSD: c.MaxMintUSD, BankrollUSD: c.BankrollUSD, MaxDrawdown: c.MaxDrawdown, LiveMinCopies: c.LiveMinCopies,
 	})
 	if err := ex.Load(a.Ctx, time.Now()); err != nil {
 		app.Fatal("load executor state", err)
@@ -37,7 +38,9 @@ func main() {
 
 	if l, ok := trader.(*exec.Live); ok {
 		go watchBalance(a, ex, l)
+		watchHoldings(a, ex, l)
 	}
+	ex.ResumeOrders(a.Ctx)
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -110,7 +113,11 @@ func buildTrader(live bool, a *app.App) exec.Trader {
 		app.Fatal("TRADER_PRIVATE_KEY", err)
 	}
 	slog.Warn("LIVE TRADING ENABLED", "wallet", kp.PublicBase58(), "size_usd", c.ExecSizeUSD)
-	return &exec.Live{Key: kp, RPC: solana.NewRPC(c.SolanaRPCURL), TradeURL: c.PumpPortalTradeURL,
+	journal, err := exec.OpenJournal(a.Ctx, a.Store)
+	if err != nil {
+		app.Fatal("order journal", err)
+	}
+	return &exec.Live{Key: kp, Journal: journal, MaxPremiumPct: c.ExecMaxPremiumPct, RPC: solana.NewRPC(c.SolanaRPCURL), TradeURL: c.PumpPortalTradeURL,
 		SlippagePct: c.ExecSlippagePct, PriorityFee: c.ExecPriorityFee, JitoTipSol: c.JitoTipSol, JitoURL: c.JitoURL, JupiterURL: c.JupiterURL,
 		MaxAttempts: c.ExecMaxAttempts, HTTP: &http.Client{Timeout: 15 * time.Second}, ConfirmWait: 30 * time.Second}
 }
@@ -123,6 +130,30 @@ func dayLoc(tz string) *time.Location {
 		return time.UTC
 	}
 	return loc
+}
+
+// watchHoldings pauses buys until the wallet's tokens match the open copies, and
+// whenever they stop matching. Sells don't wait for it.
+func watchHoldings(a *app.App, ex *exec.Executor, l *exec.Live) {
+	rpc := solana.NewRPC(a.Cfg.SolanaRPCURL) // own client, so it never delays an order
+	rpc.RPS = 2
+	h := exec.NewHoldings(ex, l.Key.PublicBase58(), rpc, func(why string) { ex.PauseBuys("holdings", why) })
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			ctx, cancel := context.WithTimeout(a.Ctx, time.Minute)
+			if err := h.Check(ctx, time.Now()); err != nil {
+				slog.Warn("holdings check", "err", err)
+			}
+			cancel()
+			select {
+			case <-a.Ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
 }
 
 // watchBalance pauses buys while the wallet can't pay for one more buy plus the
