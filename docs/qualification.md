@@ -103,7 +103,7 @@ Each check compares the last 7 days with the 23 before. Drift demotes a live wal
 The older demotion rules stay: negative 14d PnL or `copy_score`, or drawdown at the limit. A wallet made live by hand is still held for 24 hours unless it hits the drawdown limit.
 
 ## Limits
-- On 2027-01-01 `cmd/screen` read 261 new wallets. Of 192 judged on their first 20 days, 11 made money without their best coin and 1 still did over the last 10 (by $0.04). Early winners did no better later than early losers, so passing the screen is a reason to paper trade, not evidence of skill.
+- On 2027-01-01 `cmd/screen` read 261 new wallets. Of 192 judged on their first 20 days, 11 made money without their best coin and 1 still did over the last 10 (by $0.04). Early winners did no better later than early losers, so passing the screen is a reason to paper trade, not evidence of skill. A second round looked for wallets that buy on most days: of 325 judged, 2 were positive in both parts without their best coin, and 1 still was at real prices 2 to 3s later.
 - The thresholds are judgement calls, not fitted to our data. Review them once 20+ wallets have finished a holdout.
 - "If you copied only them" assumes every order lands and ignores our stop loss, `EXEC_MAX_PREMIUM_PCT`, `MAX_MINT_USD` and position limits. It uses one SOL price for all 30 days. With 50 wallets, one can look Promising by luck.
 - The trader's own record: fees are estimated from our own fee settings, without network or bot fees. Coins priced in other tokens are left out. The calendar counts days in Toronto time, this in UTC.
