@@ -36,40 +36,54 @@ func baseSig(sig string) string {
 }
 
 // MergeTrades adds one wallet's backfilled trades to its tracked ones, each trade
-// once. Tracked wins: the backfill may number a transaction's trades differently,
-// so a transaction we tracked for a mint is never taken from the backfill too.
+// once. The two may number a transaction's trades differently, so a transaction's
+// trades in a mint all come from one side: tracked, unless the backfill (which
+// stores a transaction whole) has more of them.
 func MergeTrades(tracked, backfill []model.Trade) []model.Trade {
-	have := map[string]bool{}
+	tracked, backfill = dedupe(tracked), dedupe(backfill)
+	key := func(t model.Trade) string { return baseSig(t.Signature) + "|" + t.Mint }
+	have, old := map[string]int{}, map[string]int{}
 	for _, t := range tracked {
-		have[baseSig(t.Signature)+"|"+t.Mint] = true
+		have[key(t)]++
 	}
-	all := append([]model.Trade(nil), tracked...)
 	for _, t := range backfill {
-		if !have[baseSig(t.Signature)+"|"+t.Mint] {
-			all = append(all, t)
+		old[key(t)]++
+	}
+	var out []model.Trade
+	for _, t := range tracked {
+		if have[key(t)] >= old[key(t)] {
+			out = append(out, t)
 		}
 	}
-	// A transaction read twice can be stored both plain and numbered.
+	for _, t := range backfill {
+		if old[key(t)] > have[key(t)] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// dedupe drops repeats, including a transaction stored both plain and numbered.
+func dedupe(ts []model.Trade) []model.Trade {
 	numbered := map[string][]float64{}
-	for _, t := range all {
+	for _, t := range ts {
 		if b := baseSig(t.Signature); b != t.Signature {
 			k := b + "|" + t.Mint + "|" + t.Side
 			numbered[k] = append(numbered[k], t.TokenAmount)
 		}
 	}
 	seen := map[string]bool{}
-	out := all[:0]
+	var out []model.Trade
 next:
-	for _, t := range all {
-		if seen[t.Signature] {
+	for _, t := range ts {
+		k := t.Signature + "|" + t.Mint + "|" + t.Side
+		if seen[k] {
 			continue
 		}
-		seen[t.Signature] = true
-		if baseSig(t.Signature) == t.Signature {
-			for _, n := range numbered[t.Signature+"|"+t.Mint+"|"+t.Side] {
-				if math.Abs(n-t.TokenAmount) <= 1e-6*n {
-					continue next
-				}
+		seen[k] = true
+		for _, n := range numbered[k] { // only a plain signature has an entry
+			if math.Abs(n-t.TokenAmount) <= 1e-6*n {
+				continue next
 			}
 		}
 		out = append(out, t)
@@ -98,23 +112,47 @@ func Realized(trades []model.Trade) []Sale {
 	return out
 }
 
-func realizedMint(ts []model.Trade) []Sale {
-	var out []Sale
-	txs, buyTx := map[string]int{}, map[string]bool{}
-	otherCoin := false
+// clockSlack is how far apart two trades' stored times may be and still be in the
+// wrong order: backfilled ones carry whole-second block times, tracked ones the
+// time we received them.
+const clockSlack = 5 * time.Second
+
+// walletTx is one transaction's trades in one mint.
+type walletTx struct {
+	trades []model.Trade
+	// before and after are the wallet's balance around the transaction, when known.
+	before, after float64
+	known         bool
+}
+
+func (x walletTx) at() time.Time { return x.trades[0].ReceivedAt }
+
+// balances reads the stored balance, which is after the whole transaction. On a buy
+// 0 means it was not recorded, and trades that disagree hold our fallback guesses.
+func (x *walletTx) balances() {
+	x.after = x.trades[0].NewTokenBalance
+	x.before = x.after
+	for _, t := range x.trades {
+		if t.NewTokenBalance != x.after || !amountOK(t.TokenAmount) || !model.Priced(t.Pool) ||
+			t.Side == model.SideBuy && x.after <= 0 {
+			return
+		}
+		if t.Side == model.SideBuy {
+			x.before -= t.TokenAmount
+		} else {
+			x.before += t.TokenAmount
+		}
+	}
+	x.before = math.Max(x.before, 0)
+	x.known = true
+}
+
+// walletTxs groups one mint's trades by transaction, oldest first.
+func walletTxs(ts []model.Trade) []walletTx {
+	buyTx := map[string]bool{}
 	for _, t := range ts {
 		b := baseSig(t.Signature)
-		txs[b]++
 		buyTx[b] = buyTx[b] || t.Side == model.SideBuy
-		otherCoin = otherCoin || !model.Priced(t.Pool)
-	}
-	if otherCoin {
-		for _, t := range ts {
-			if t.Side == model.SideSell {
-				out = append(out, Sale{Mint: t.Mint, At: t.ReceivedAt, Gap: GapOtherCoin})
-			}
-		}
-		return out
 	}
 	sort.Slice(ts, func(i, j int) bool {
 		a, b := ts[i], ts[j]
@@ -133,7 +171,41 @@ func realizedMint(ts []model.Trade) []Sale {
 		}
 		return a.Signature < b.Signature
 	})
+	var out []walletTx
+	at := map[string]int{}
+	for _, t := range ts {
+		b := baseSig(t.Signature)
+		i, ok := at[b]
+		if !ok {
+			i = len(out)
+			at[b] = i
+			out = append(out, walletTx{})
+		}
+		out[i].trades = append(out[i].trades, t)
+	}
+	for i := range out {
+		out[i].balances()
+	}
+	return out
+}
 
+// pullNext moves the transaction that starts from the balance we hold to the front,
+// if one close in time does. Without that proof the order stays as it is.
+func pullNext(txs []walletTx, hold float64) {
+	for j, x := range txs {
+		if x.at().Sub(txs[0].at()) > clockSlack {
+			return
+		}
+		if x.known && math.Abs(x.before-hold) <= math.Max(x.before, hold)*slack {
+			copy(txs[1:j+1], txs[:j])
+			txs[0] = x
+			return
+		}
+	}
+}
+
+func realizedMint(ts []model.Trade) []Sale {
+	var out []Sale
 	var hold, cost, peak float64
 	var round []Sale // sells since the wallet last held nothing
 	taint := ""      // why this round can't be trusted
@@ -150,65 +222,74 @@ func realizedMint(ts []model.Trade) []Sale {
 		out = append(out, round...)
 		round, taint, peak = nil, "", hold
 	}
-	for _, t := range ts {
-		sol, tok, bal := t.SolAmount, t.TokenAmount, t.NewTokenBalance
-		// The stored balance is after the whole transaction, so it only checks a lone trade.
-		lone := txs[baseSig(t.Signature)] == 1
-		if t.Side == model.SideBuy {
-			if lone && bal > 0 && amountOK(tok) { // 0 = not recorded
-				before := math.Max(bal-tok, 0)
-				if before > hold+bal*slack {
-					taint, hold = GapMissingBuy, before
-				} else if before < hold-bal*slack {
-					round = append(round, Sale{Mint: t.Mint, At: t.ReceivedAt, Gap: GapUnseenExit})
-					cost *= before / hold
-					hold = before
-					if hold <= peak*slack {
-						flush()
-					}
+	txs := walletTxs(ts)
+	for i := range txs {
+		pullNext(txs[i:], hold)
+		x := txs[i]
+		tol := math.Max(hold, math.Max(x.before, x.after)) * slack
+		if x.known && x.before > hold+tol {
+			taint, hold = GapMissingBuy, x.before
+			peak = math.Max(peak, hold)
+		} else if x.known && x.after > 0 && x.before < hold-tol { // a sell's 0 can also mean not recorded
+			round = append(round, Sale{Mint: x.trades[0].Mint, At: x.at(), Gap: GapUnseenExit})
+			cost *= x.before / hold
+			hold = x.before
+			if hold <= peak*slack {
+				flush()
+			}
+		}
+		for _, t := range x.trades {
+			sol, tok := t.SolAmount, t.TokenAmount
+			if t.Side == model.SideBuy {
+				if !model.Priced(t.Pool) {
+					taint = GapOtherCoin
+				} else if !amountOK(sol) || !amountOK(tok) {
+					taint = GapNoPrice
 				}
-			}
-			if !amountOK(sol) || !amountOK(tok) {
-				taint = GapNoPrice
-			}
-			if !amountOK(tok) {
+				if !amountOK(tok) {
+					continue
+				}
+				hold += tok
+				cost += sol // never used when tainted
+				peak = math.Max(peak, hold)
 				continue
 			}
-			hold += tok
-			cost += sol // never used when tainted
-			peak = math.Max(peak, hold)
-			continue
-		}
-		if sol == 0 && tok == 0 { // ingest.Reconciler: the tokens are gone, price unknown
-			if hold > peak*slack {
-				round = append(round, Sale{Mint: t.Mint, At: t.ReceivedAt, Gap: GapUnseenExit})
+			if sol == 0 && tok == 0 { // ingest.Reconciler: the tokens are gone, price unknown
+				if hold > peak*slack {
+					round = append(round, Sale{Mint: t.Mint, At: t.ReceivedAt, Gap: GapUnseenExit})
+				}
+				hold, cost = 0, 0
+				flush()
+				continue
 			}
-			hold, cost = 0, 0
-			flush()
-			continue
-		}
-		s := Sale{Mint: t.Mint, At: t.ReceivedAt}
-		if !amountOK(tok) {
-			s.Gap = GapNoPrice
+			s := Sale{Mint: t.Mint, At: t.ReceivedAt}
+			if !model.Priced(t.Pool) {
+				s.Gap = GapOtherCoin
+			} else if !amountOK(sol) || !amountOK(tok) {
+				s.Gap = GapNoPrice
+			}
+			if !amountOK(tok) {
+				round = append(round, s)
+				continue
+			}
+			if tok > hold*(1+slack) {
+				taint = GapMissingBuy
+			}
+			part := 1.0
+			if tok < hold {
+				part = tok / hold
+			}
+			if s.Gap == "" {
+				s.PnlSol = sol - cost*part
+			}
+			cost -= cost * part
+			hold = math.Max(hold-tok, 0)
 			round = append(round, s)
-			continue
+			if hold <= peak*slack {
+				flush()
+			}
 		}
-		if tok > hold*(1+slack) || (lone && bal > hold-tok+hold*slack) {
-			taint = GapMissingBuy
-		}
-		part := 1.0
-		if tok < hold {
-			part = tok / hold
-		}
-		if amountOK(sol) {
-			s.PnlSol = sol - cost*part
-		} else {
-			s.Gap = GapNoPrice
-		}
-		cost -= cost * part
-		hold = math.Max(hold-tok, 0)
-		round = append(round, s)
-		if hold <= peak*slack || (taint != "" && lone && bal == 0) {
+		if taint != "" && x.known && x.after == 0 {
 			flush()
 		}
 	}

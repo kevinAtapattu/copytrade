@@ -38,6 +38,10 @@ func TestRealized(t *testing.T) {
 		"two buys in one transaction":    {"pump", []tr{{"1#0", b, 1, 100, 200}, {"1#1", b, 1, 100, 200}, {"2", s, 3, 200, 0}}, []want{{1, ""}}},
 		"buy without a price":            {"pump", []tr{{"1", b, 0, 100, 100}, {"2", s, 3, 100, 0}}, []want{{0, GapNoPrice}}},
 		"other coin is not SOL":          {"nonsol", []tr{{"1", b, 1, 100, 100}, {"2", s, 3, 100, 0}}, []want{{0, GapOtherCoin}}},
+		"bag behind split trades": {"pump", []tr{{"1#0", b, 1, 50, 1100}, {"1#1", b, 1, 50, 1100}, {"2#0", s, 2, 50, 1000}, {"2#1", s, 2, 50, 1000}},
+			[]want{{0, GapMissingBuy}, {0, GapMissingBuy}}},
+		"sell balance shows tokens moved out": {"pump", []tr{{"1", b, 10, 100, 100}, {"2", s, 2, 10, 10}, {"3", s, 2, 10, 0}, {"4#0", b, 1, 50, 100}, {"4#1", b, 1, 50, 100}, {"5", s, 3, 100, 0}},
+			[]want{{0, GapUnseenExit}, {1, ""}, {1, ""}, {1, ""}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var ts []model.Trade
@@ -66,6 +70,70 @@ func TestRealizedSameSecondFlip(t *testing.T) {
 	})
 	if len(got) != 1 || got[0].Gap != "" || got[0].PnlSol != 2 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// Trades seconds apart can be stored in the wrong order; the balances show the real one.
+func TestRealizedOrdersByBalance(t *testing.T) {
+	t0 := time.Unix(1700000000, 0)
+	tr := func(sig, side string, sol, tok, bal, at float64) model.Trade {
+		return model.Trade{Signature: sig, Mint: "M", Side: side, SolAmount: sol, TokenAmount: tok, NewTokenBalance: bal,
+			ReceivedAt: t0.Add(time.Duration(at * float64(time.Second)))}
+	}
+	const b, s = model.SideBuy, model.SideSell
+	for name, c := range map[string]struct {
+		trades []model.Trade
+		want   []float64
+	}{
+		"two buys in a second":          {[]model.Trade{tr("z", b, 1, 100, 100, 0), tr("a", b, 1, 100, 200, 0), tr("c", s, 4, 200, 0, 60)}, []float64{2}},
+		"two sells in a second":         {[]model.Trade{tr("k", b, 2, 100, 100, 0), tr("z", s, 2, 50, 50, 60), tr("a", s, 3, 50, 0, 60)}, []float64{1, 2}},
+		"sold all and bought back":      {[]model.Trade{tr("k", b, 1, 100, 100, 0), tr("a", s, 2, 100, 0, 60), tr("b", b, 3, 100, 100, 60), tr("d", s, 5, 100, 0, 120)}, []float64{1, 2}},
+		"tracked buy received late":     {[]model.Trade{tr("k", b, 1, 100, 100, 2.8), tr("a", s, 2, 100, 0, 2)}, []float64{1}},
+		"split buy before a later sell": {[]model.Trade{tr("z#0", b, 1, 50, 100, 0), tr("z#1", b, 1, 50, 100, 0), tr("a", b, 2, 100, 200, 0), tr("c", s, 6, 200, 0, 9)}, []float64{2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Realized(c.trades)
+			if len(got) != len(c.want) {
+				t.Fatalf("got %+v", got)
+			}
+			for i, w := range c.want {
+				if got[i].Gap != "" || math.Abs(got[i].PnlSol-w) > 1e-9 {
+					t.Fatalf("sale %d: got %+v want %v", i, got[i], w)
+				}
+			}
+		})
+	}
+}
+
+func TestRealizedOtherCoinOnlySpoilsItsRound(t *testing.T) {
+	t0 := time.Unix(1700000000, 0)
+	tr := func(sig, side, pool string, sol, tok, bal float64, h int) model.Trade {
+		return model.Trade{Signature: sig, Mint: "M", Side: side, Pool: pool, SolAmount: sol, TokenAmount: tok, NewTokenBalance: bal, ReceivedAt: t0.Add(time.Duration(h) * time.Hour)}
+	}
+	got := Realized([]model.Trade{
+		tr("1", "buy", "pump", 1, 100, 100, 0), tr("2", "sell", "pump", 2, 100, 0, 1),
+		tr("exit", "sell", "raydium", 0, 0, 0, 2), // nothing held: not a sale
+		tr("3", "buy", "nonsol", 50, 10, 10, 3), tr("4", "sell", "pump", 60, 10, 0, 4),
+		tr("5", "buy", "pump", 1, 100, 100, 5), tr("6", "sell", "pump", 4, 100, 0, 6),
+	})
+	if len(got) != 3 || got[0].PnlSol != 1 || got[0].Gap != "" || got[1].Gap != GapOtherCoin || got[2].PnlSol != 3 || got[2].Gap != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestMergeTradesTakesTheWholeTransaction(t *testing.T) {
+	tr := func(sig, mint string, tok float64) model.Trade {
+		return model.Trade{Signature: sig, Mint: mint, Side: model.SideBuy, TokenAmount: tok}
+	}
+	// Tracking missed x#1, and y's trade in mint B.
+	got := MergeTrades([]model.Trade{tr("x#0", "A", 1), tr("y", "A", 1)},
+		[]model.Trade{tr("x#0", "A", 1), tr("x#1", "A", 2), tr("y", "B", 3)})
+	var sigs string
+	for _, x := range got {
+		sigs += x.Signature + x.Mint + " "
+	}
+	if sigs != "yA x#0A x#1A yB " {
+		t.Fatal(sigs)
 	}
 }
 
