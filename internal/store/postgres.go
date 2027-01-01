@@ -765,9 +765,10 @@ type HistoryCoverage struct {
 	Errors      int        `json:"tx_errors"`
 }
 
+// LatestCoverage returns the newest scan that read anything, nil if none did.
 func (p *Postgres) LatestCoverage(ctx context.Context, wallet string) (*HistoryCoverage, error) {
 	var c HistoryCoverage
-	err := p.pool.QueryRow(ctx, `SELECT run_at, covered_from, complete, tx_errors FROM history_coverage WHERE wallet=$1 ORDER BY run_at DESC LIMIT 1`, wallet).Scan(&c.RunAt, &c.CoveredFrom, &c.Complete, &c.Errors)
+	err := p.pool.QueryRow(ctx, `SELECT run_at, covered_from, complete, tx_errors FROM history_coverage WHERE wallet=$1 AND covered_from IS NOT NULL ORDER BY run_at DESC LIMIT 1`, wallet).Scan(&c.RunAt, &c.CoveredFrom, &c.Complete, &c.Errors)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

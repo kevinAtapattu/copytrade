@@ -90,7 +90,7 @@ func TestHistoryTrader(t *testing.T) {
 	}}
 
 	code, res := getHistory(t, bf, "month=2026-11&wallet=W")
-	if code != 200 || len(res.Days) != 2 || res.Unmatched != 1 || res.Gaps["missing_buy"] != 1 || res.USDMissing != 1 || res.FeesIn {
+	if code != 200 || len(res.Days) != 2 || res.Unmatched != 1 || res.Gaps["missing_buy"] != 1 || res.GapDays["2026-11-10"] != 1 || res.USDMissing != 1 || res.FeesIn {
 		t.Fatalf("%d %+v", code, res)
 	}
 	if d := res.Days[0]; d.Date != "2026-11-10" || d.PnlSol != 5 || d.PnlUSD == nil || *d.PnlUSD != 1000 || d.Wins != 1 {
@@ -100,7 +100,7 @@ func TestHistoryTrader(t *testing.T) {
 		t.Fatalf("day without a price %+v", d)
 	}
 	// Without the backfill the same sells have no known cost.
-	if _, res = getHistory(t, st, "month=2026-11&wallet=W"); len(res.Days) != 0 || res.Unmatched != 3 {
+	if _, res = getHistory(t, st, "month=2026-11&wallet=W"); len(res.Days) != 0 || res.Unmatched != 3 || res.GapDays["2026-11-10"] != 2 || res.GapDays["2026-11-15"] != 1 {
 		t.Fatalf("no backfill %+v", res)
 	}
 	if code, _ = getHistory(t, st, "month=2026-13&wallet=W"); code != 400 {

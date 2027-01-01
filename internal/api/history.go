@@ -58,6 +58,7 @@ type historyResult struct {
 	LastDate   *string                `json:"last_date"`
 	Unmatched  int                    `json:"unmatched"`   // results left out this month
 	Gaps       map[string]int         `json:"gaps"`        // unmatched by reason
+	GapDays    map[string]int         `json:"gap_days"`    // unmatched by date, days with no matched result included
 	USDMissing int                    `json:"usd_missing"` // matched results with no SOL price this month
 	FeesIn     bool                   `json:"fees_included"`
 	Truncated  bool                   `json:"truncated"` // more trades stored than we could read
@@ -67,7 +68,7 @@ type historyResult struct {
 func round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }
 
 func buildHistory(items []historyItem, month string, loc *time.Location) historyResult {
-	res := historyResult{Month: month, Timezone: loc.String(), Days: []historyDay{}, Gaps: map[string]int{}}
+	res := historyResult{Month: month, Timezone: loc.String(), Days: []historyDay{}, Gaps: map[string]int{}, GapDays: map[string]int{}}
 	type acc struct {
 		usd   float64
 		noUSD bool
@@ -88,6 +89,7 @@ func buildHistory(items []historyItem, month string, loc *time.Location) history
 		if it.gap != "" {
 			res.Unmatched++
 			res.Gaps[it.gap]++
+			res.GapDays[k]++
 			continue
 		}
 		d := days[k]

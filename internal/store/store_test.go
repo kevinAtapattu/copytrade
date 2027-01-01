@@ -244,10 +244,11 @@ func TestLatestCoverage(t *testing.T) {
 	if c, err := p.LatestCoverage(ctx, "w"); c != nil || err != nil {
 		t.Fatal(c, err)
 	}
-	if _, err := p.pool.Exec(ctx, `INSERT INTO history_coverage(wallet,run_at,requested_from,complete,tx_errors,signatures,trades,rpc_calls) VALUES ('w',now()-interval '1 day',now(),true,0,1,1,1),('w',now(),now(),false,3,4,1,8)`); err != nil {
+	if _, err := p.pool.Exec(ctx, `INSERT INTO history_coverage(wallet,run_at,requested_from,covered_from,complete,tx_errors,signatures,trades,rpc_calls) VALUES
+		('w',now()-interval '2 days',now(),now(),true,0,1,1,1),('w',now()-interval '1 day',now(),now(),false,3,4,1,8),('w',now(),now(),NULL,false,0,0,0,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := p.LatestCoverage(ctx, "w"); err != nil || c == nil || c.Complete || c.Errors != 3 || c.CoveredFrom != nil {
+	if c, err := p.LatestCoverage(ctx, "w"); err != nil || c == nil || c.Complete || c.Errors != 3 || c.CoveredFrom == nil {
 		t.Fatal(c, err)
 	}
 }
