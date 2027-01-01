@@ -1,5 +1,7 @@
 # Decisions
 
+Current [qualification rules](qualification.md) and [simulation behavior](simulation.md) supersede older entries below.
+
 Choices made while building, so they can be revisited. Newest at the bottom of each section.
 
 ## Infra
@@ -351,3 +353,13 @@ nad bought 0.5s after an executor restart, before the first CoinGecko fetch, so 
 - No stop loss in v1. Token account rent is not counted (it comes back when the account closes). Quotes are not fills: no failed txs, no sandwiching, and Jupiter's price can be a bit better than what lands.
 - Own table `nonsol_copies` (migration 003), not sim_positions, and no events emitted, so SOL stats, scores, rotation, calendar, overview and alerts can't see these copies. Shown only on Other coins (`GET /api/other-coins/copies`).
 - Quotes are rate limited to about 2.5 per second across the service, with one retry on 429. Quotes run on a worker per wallet+coin, so a sell waits for a buy still waiting on its 3s.
+
+## Executor recovery and pauses (supersedes the five-minute retry policy)
+
+The executor saves orders before sending. On restart it checks unresolved transactions
+before applying fills. Failed sells remain queued with backoff up to one hour between
+attempts. An unexplained order or a wallet mismatch blocks new buys. Use one executor
+per database. Paper and live share the kill switch, so a paper drawdown can leave it on.
+The peak starts from current results and advances on closed copies. A manual promotion
+can override qualification. Review outstanding orders and actual holdings before
+enabling live execution. Paper mode cannot manage live holdings.
