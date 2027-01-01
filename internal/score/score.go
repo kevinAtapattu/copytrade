@@ -26,6 +26,7 @@ type Outcome struct {
 	At     time.Time // close time, or now for open positions
 	Closed bool
 	HoldS  float64
+	Stale  bool // open, and the token's price is missing or old
 }
 
 // Value values a position: realized if closed, else marked by selling the rest
@@ -63,6 +64,9 @@ func Compute(wallet string, delay, window int, now time.Time, ps []model.SimPosi
 		if o.PnlUSD > best {
 			best = o.PnlUSD
 		}
+		if o.Stale {
+			s.StaleMarks++
+		}
 		if o.Closed {
 			s.ClosedCount++
 			hold += o.HoldS
@@ -91,6 +95,10 @@ func Compute(wallet string, delay, window int, now time.Time, ps []model.SimPosi
 	}
 	s.ActiveDays = now.Sub(first).Hours() / 24
 	s.Score = ScoreOf(s, prm.SizeUSD)
+	s.DistinctDays, s.PnlExBestDayUSD = dayStats(ps, outs)
+	if roi, se, days := ROI(ps, outs, prm.SizeUSD); days > 1 {
+		s.LowerROI = roi - Z*se
+	}
 	return s
 }
 
@@ -140,42 +148,19 @@ func (sc *Scorer) Run(ctx context.Context, now time.Time) ([]model.Score, error)
 	if err != nil {
 		return nil, err
 	}
-	maxWin := Windows[len(Windows)-1]
-	tokens := map[string]*model.Token{}
-	tokenOf := func(mint string) *model.Token {
-		if t, ok := tokens[mint]; ok {
-			return t
-		}
-		t, ok, _ := sc.Store.GetToken(ctx, mint)
-		if !ok {
-			tokens[mint] = nil
-			return nil
-		}
-		tokens[mint] = &t
-		return &t
-	}
 	var out []model.Score
 	for _, w := range wallets {
 		if w.Status == model.StatusDropped {
 			continue
 		}
-		all, err := sc.Store.ListSimPositions(ctx, store.SimFilter{Wallet: w.Address, Since: now.AddDate(0, 0, -maxWin)})
+		book, err := sc.Load(ctx, w.Address, now)
 		if err != nil {
 			return nil, err
 		}
 		for _, d := range model.Delays {
 			for _, win := range Windows {
-				since := now.AddDate(0, 0, -win)
-				var ps []model.SimPosition
-				var outs []Outcome
-				for _, p := range all {
-					if p.DelayS != d || p.OpenedAt.Before(since) || p.OpenedAt.After(now) {
-						continue
-					}
-					ps = append(ps, p)
-					outs = append(outs, Value(p, tokenOf(p.Mint), sc.P.Fees, now))
-				}
-				out = append(out, Compute(w.Address, d, win, now, ps, outs, sc.P))
+				b := book.Between(d, now.AddDate(0, 0, -win), now)
+				out = append(out, Compute(w.Address, d, win, now, b.Positions, b.Outcomes, sc.P))
 			}
 		}
 	}

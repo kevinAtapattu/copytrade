@@ -74,35 +74,48 @@ func (r Rules) DemoteReason(s14 model.Score) string {
 	return ""
 }
 
-// PromoteBlock returns why a bench wallet may NOT be promoted, or "" if eligible.
+// PromoteBlock returns why a bench wallet's scores rule out promotion, or "" if they
+// don't. Decide also wants a passed holdout.
 func (r Rules) PromoteBlock(s14, s30 model.Score) string {
+	return r.block(s14, s30, r.PromoteMinDays, promoteMinDistinct)
+}
+
+func (r Rules) block(s14, s30 model.Score, minDays float64, minDistinct int) string {
 	switch {
-	case s30.ActiveDays < r.PromoteMinDays:
+	case s30.ActiveDays < minDays:
 		return fmt.Sprintf("only %.1f days of history", s30.ActiveDays)
-	case s14.Positions < r.PromoteMinTrades:
-		return fmt.Sprintf("only %d trades in 14d", s14.Positions)
+	case s14.ClosedCount < r.PromoteMinTrades:
+		return fmt.Sprintf("only %d closed trades in 14d", s14.ClosedCount)
+	case s14.DistinctDays < minDistinct:
+		return fmt.Sprintf("closed trades on only %d days in 14d", s14.DistinctDays)
 	case s14.PnlUSD <= 0:
 		return "14d PnL not positive"
 	case s30.PnlUSD <= 0:
 		return "30d PnL not positive"
 	case s14.LuckyTrade || s14.PnlExBestUSD <= 0:
 		return "PnL driven by one trade"
+	case s14.PnlExBestDayUSD <= 0:
+		return "PnL driven by one day"
+	case s30.LowerROI <= 0:
+		return fmt.Sprintf("30d profit could be chance (low estimate %.1f%% per trade)", s30.LowerROI)
 	case s14.Score <= 0:
 		return "score not positive"
 	case s14.MaxDrawdown >= r.MaxDrawdown:
 		return "drawdown too deep"
+	case tooStale(s14):
+		return fmt.Sprintf("%d open copies have no fresh price", s14.StaleMarks)
 	}
 	return ""
 }
 
 // Decide computes promotions and demotions. Demotions first, then fill free
-// live slots with the best eligible bench wallets.
-func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, now time.Time) []Change {
+// live slots with the eligible bench wallets whose profit is most certain.
+func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, holds map[string]Holdout, now time.Time) []Change {
 	var changes []Change
 	live := 0
 	type cand struct {
 		w     model.Wallet
-		score float64
+		lower float64
 		s14   model.Score
 	}
 	var cands []cand
@@ -112,6 +125,9 @@ func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, now time.Time) []Ch
 		switch w.Status {
 		case model.StatusLive:
 			why := r.DemoteReason(s14)
+			if d := holds[w.Address].Drift; why == "" && d != "" {
+				why = "drift: " + d
+			}
 			if held := strings.HasPrefix(w.Reason, "manual:") && now.Sub(w.StatusAt) < r.ManualHold; held && s14.MaxDrawdown < r.MaxDrawdown {
 				why = ""
 			}
@@ -124,12 +140,12 @@ func (r Rules) Decide(wallets []model.Wallet, ix ScoreIndex, now time.Time) []Ch
 			if strings.HasPrefix(w.Reason, "demoted:") && now.Sub(w.StatusAt) < r.Cooldown {
 				continue
 			}
-			if r.PromoteBlock(s14, s30) == "" {
-				cands = append(cands, cand{w, s14.Score, s14})
+			if holds[w.Address].Passed() && r.PromoteBlock(s14, s30) == "" {
+				cands = append(cands, cand{w, s30.LowerROI, s14})
 			}
 		}
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+	sort.Slice(cands, func(i, j int) bool { return cands[i].lower > cands[j].lower })
 	for _, c := range cands {
 		if live >= r.LiveMax {
 			break
@@ -173,13 +189,15 @@ func (r Rules) Prune(wallets []model.Wallet, ix ScoreIndex, now time.Time) []Cha
 			continue
 		}
 		s14, _ := ix.Get(w.Address, r.DelayS, 14)
-		bench = append(bench, kept{w, s14.Score})
+		// Pull thin records toward 0, where an untested wallet sits.
+		n := float64(s14.ClosedCount)
+		bench = append(bench, kept{w, s14.Score * n / (n + shrinkTrades)})
 	}
 	if r.BenchMax > 0 && len(bench) > r.BenchMax {
 		sort.Slice(bench, func(i, j int) bool { return bench[i].score > bench[j].score })
 		for _, k := range bench[r.BenchMax:] {
 			changes = append(changes, Change{k.w.Address, model.StatusBench, model.StatusDropped,
-				fmt.Sprintf("dropped: bench over cap %d, score %.2f", r.BenchMax, k.score)})
+				fmt.Sprintf("dropped: bench over cap %d, trade-weighted score %.2f", r.BenchMax, k.score)})
 		}
 	}
 	return changes

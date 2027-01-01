@@ -17,8 +17,8 @@ var rules = Rules{DelayS: 2, LiveMax: 2, BenchMax: 3, MaxDrawdown: 0.25, Promote
 
 func good(w string, score float64) []model.Score {
 	return []model.Score{
-		{Wallet: w, DelayS: 2, WindowDays: 14, Positions: 20, PnlUSD: 80, PnlExBestUSD: 50, Score: score, MaxDrawdown: 0.05, ActiveDays: 14},
-		{Wallet: w, DelayS: 2, WindowDays: 30, Positions: 30, PnlUSD: 90, PnlExBestUSD: 60, Score: score, MaxDrawdown: 0.05, ActiveDays: 20},
+		{Wallet: w, DelayS: 2, WindowDays: 14, Positions: 20, ClosedCount: 20, DistinctDays: 10, PnlUSD: 80, PnlExBestUSD: 50, PnlExBestDayUSD: 40, Score: score, MaxDrawdown: 0.05, ActiveDays: 14},
+		{Wallet: w, DelayS: 2, WindowDays: 30, Positions: 30, PnlUSD: 90, PnlExBestUSD: 60, Score: score, LowerROI: score, MaxDrawdown: 0.05, ActiveDays: 20},
 	}
 }
 
@@ -62,7 +62,7 @@ func TestPromoteBlocks(t *testing.T) {
 		t.Fatalf("young not blocked: %q", b)
 	}
 	few := g[0]
-	few.Positions = 4
+	few.ClosedCount = 4 // open copies are not evidence
 	if b := rules.PromoteBlock(few, g[1]); !strings.Contains(b, "trades") {
 		t.Fatalf("few trades not blocked: %q", b)
 	}
@@ -73,6 +73,100 @@ func TestPromoteBlocks(t *testing.T) {
 	}
 }
 
+func TestPromoteBlocksWeakEvidence(t *testing.T) {
+	for want, edit := range map[string]func(s14, s30 *model.Score){
+		"only 6 days": func(s14, _ *model.Score) { s14.DistinctDays = 6 },
+		"one day":     func(s14, _ *model.Score) { s14.PnlExBestDayUSD = -1 },
+		"chance":      func(_, s30 *model.Score) { s30.LowerROI = -0.1 },
+		"fresh price": func(s14, _ *model.Score) { s14.StaleMarks = 3 },
+	} {
+		g := good("A", 5)
+		edit(&g[0], &g[1])
+		if b := rules.PromoteBlock(g[0], g[1]); !strings.Contains(b, want) {
+			t.Errorf("want %q, got %q", want, b)
+		}
+	}
+}
+
+func TestDecideNeedsHoldoutAndHeedsDrift(t *testing.T) {
+	ws := []model.Wallet{wallet("L", model.StatusLive), wallet("B", model.StatusBench)}
+	ix := Index(append(good("L", 3), good("B", 9)...))
+	if ch := rules.Decide(ws, ix, nil, now); len(ch) != 0 {
+		t.Fatalf("no holdout: no promotion, and a live wallet stays: %+v", ch)
+	}
+	ch := rules.Decide(ws, ix, map[string]Holdout{"L": {Drift: "moved"}}, now)
+	if len(ch) != 1 || ch[0].Wallet != "L" || ch[0].Reason != "demoted: drift: moved" {
+		t.Fatalf("drift should demote: %+v", ch)
+	}
+}
+
+// passed gives wallets a passed holdout.
+func passed(ws ...string) map[string]Holdout {
+	out := map[string]Holdout{}
+	for _, w := range ws {
+		out[w] = Holdout{StartedAt: now.AddDate(0, 0, -8), PassedAt: now.AddDate(0, 0, -1)}
+	}
+	return out
+}
+
+func TestHoldoutLifecycle(t *testing.T) {
+	g := good("A", 5)
+	g[1].ActiveDays = 8 // enough to start, not to promote
+	h := rules.Advance(Holdout{}, g[0], g[1], model.Score{}, "", now)
+	if !h.Running() {
+		t.Fatalf("should start: %+v", h)
+	}
+	fwd := model.Score{Positions: 6, ClosedCount: 6, DistinctDays: 4, PnlUSD: 20, PnlExBestUSD: 5}
+	if x := rules.Advance(h, g[0], g[1], fwd, "", now.AddDate(0, 0, 6)); !x.Running() {
+		t.Fatalf("no verdict before 7 days: %+v", x)
+	}
+	thin := fwd
+	thin.ClosedCount = 4
+	if x := rules.Advance(h, g[0], g[1], thin, "", now.AddDate(0, 0, 8)); !x.Running() {
+		t.Fatalf("too few trades should wait: %+v", x)
+	}
+	if x := rules.Advance(h, g[0], g[1], thin, "", now.AddDate(0, 0, 30)); x.FailedAt.IsZero() {
+		t.Fatalf("should time out: %+v", x)
+	}
+	p := rules.Advance(h, g[0], g[1], fwd, "", now.AddDate(0, 0, 7))
+	if !p.Passed() {
+		t.Fatalf("should pass: %+v", p)
+	}
+	if x := rules.Advance(p, g[0], g[1], fwd, "moved", now.AddDate(0, 0, 9)); x.Passed() {
+		t.Fatalf("drift cancels a pass: %+v", x)
+	}
+	one := fwd
+	one.PnlExBestUSD = -1
+	at := now.AddDate(0, 0, 7)
+	f := rules.Advance(h, g[0], g[1], one, "", at)
+	if f.FailedAt.IsZero() {
+		t.Fatalf("one-trade profit should fail: %+v", f)
+	}
+	if x := rules.Advance(f, g[0], g[1], fwd, "", at.AddDate(0, 0, 13)); x != f {
+		t.Fatalf("retried too soon: %+v", x)
+	}
+	if x := rules.Advance(f, g[0], g[1], fwd, "", at.AddDate(0, 0, 14)); !x.Running() {
+		t.Fatalf("should retry after 14 days: %+v", x)
+	}
+}
+
+func TestHoldoutsRoundTripAndSurviveBadJSON(t *testing.T) {
+	st, ctx := store.NewMemory(), context.Background()
+	want := passed("A")
+	if err := SaveHoldouts(ctx, st, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadHoldouts(ctx, st); err != nil || got["A"] != want["A"] {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	for _, bad := range []string{"{oops", "null"} {
+		st.SetSetting(ctx, SettingHoldouts, bad)
+		if got, err := LoadHoldouts(ctx, st); err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("%s: got %+v %v", bad, got, err)
+		}
+	}
+}
+
 func TestDecideFillsSlotsByScore(t *testing.T) {
 	ws := []model.Wallet{wallet("L1", model.StatusLive), wallet("B1", model.StatusBench), wallet("B2", model.StatusBench), wallet("B3", model.StatusBench)}
 	var ss []model.Score
@@ -80,13 +174,13 @@ func TestDecideFillsSlotsByScore(t *testing.T) {
 	ss = append(ss, good("B1", 1)...)
 	ss = append(ss, good("B2", 9)...)
 	ss = append(ss, good("B3", 4)...)
-	ch := rules.Decide(ws, Index(ss), now)
+	ch := rules.Decide(ws, Index(ss), passed("B1", "B2", "B3"), now)
 	if len(ch) != 1 || ch[0].Wallet != "B2" || ch[0].To != model.StatusLive {
 		t.Fatalf("expected only B2 promoted into the one free slot: %+v", ch)
 	}
 	// L1 goes negative: demoted, and two slots open
 	ss[0].PnlUSD = -5
-	ch = rules.Decide(ws, Index(ss), now)
+	ch = rules.Decide(ws, Index(ss), passed("B1", "B2", "B3"), now)
 	got := map[string]string{}
 	for _, c := range ch {
 		got[c.Wallet] = c.To
@@ -105,17 +199,17 @@ func TestManualHoldAndCooldown(t *testing.T) {
 	back.Reason, back.StatusAt = "demoted: 14d score -0.79 negative at +2s", now.Add(-4*time.Hour)
 	ss := append(good("MAN", 2), good("BACK", 5)...)
 	ss[0].Score = -0.5
-	if ch := rules.Decide([]model.Wallet{man, back}, Index(ss), now); len(ch) != 0 {
+	if ch := rules.Decide([]model.Wallet{man, back}, Index(ss), passed("BACK"), now); len(ch) != 0 {
 		t.Fatalf("manual pick held and demoted wallet cooling down, want no changes: %+v", ch)
 	}
 	ss[0].MaxDrawdown = 0.3
-	if ch := rules.Decide([]model.Wallet{man}, Index(ss), now); len(ch) != 1 || ch[0].To != model.StatusBench {
+	if ch := rules.Decide([]model.Wallet{man}, Index(ss), nil, now); len(ch) != 1 || ch[0].To != model.StatusBench {
 		t.Fatalf("drawdown past the limit still demotes a manual pick: %+v", ch)
 	}
 	man.StatusAt, back.StatusAt = now.Add(-25*time.Hour), now.Add(-25*time.Hour)
 	ss[0].MaxDrawdown = 0
 	got := map[string]string{}
-	for _, c := range rules.Decide([]model.Wallet{man, back}, Index(ss), now) {
+	for _, c := range rules.Decide([]model.Wallet{man, back}, Index(ss), passed("BACK"), now) {
 		got[c.Wallet] = c.To
 	}
 	if got["MAN"] != model.StatusBench || got["BACK"] != model.StatusLive {
@@ -160,7 +254,7 @@ func TestPruneBenchCap(t *testing.T) {
 	var ss []model.Score
 	for i, a := range []string{"A", "B", "C", "D", "E"} {
 		ws = append(ws, wallet(a, model.StatusBench))
-		ss = append(ss, model.Score{Wallet: a, DelayS: 2, WindowDays: 14, Score: float64(i)})
+		ss = append(ss, model.Score{Wallet: a, DelayS: 2, WindowDays: 14, ClosedCount: 20, Score: float64(i)})
 	}
 	ch := rules.Prune(ws, Index(ss), now)
 	got := map[string]bool{}
@@ -169,6 +263,18 @@ func TestPruneBenchCap(t *testing.T) {
 	}
 	if len(ch) != 2 || !got["A"] || !got["B"] {
 		t.Fatalf("expected the 2 lowest scores (A, B) dropped: %+v", ch)
+	}
+}
+
+// A lucky three-trade record doesn't outrank a long steady one for a bench place.
+func TestPruneCapShrinksThinRecords(t *testing.T) {
+	r := rules
+	r.BenchMax = 1
+	ss := []model.Score{{Wallet: "THIN", DelayS: 2, WindowDays: 14, ClosedCount: 3, Score: 20},
+		{Wallet: "STEADY", DelayS: 2, WindowDays: 14, ClosedCount: 60, Score: 10}}
+	ch := r.Prune([]model.Wallet{wallet("THIN", model.StatusBench), wallet("STEADY", model.StatusBench)}, Index(ss), now)
+	if len(ch) != 1 || ch[0].Wallet != "THIN" {
+		t.Fatalf("expected THIN dropped: %+v", ch)
 	}
 }
 

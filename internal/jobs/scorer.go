@@ -5,6 +5,7 @@ package jobs
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"copytrade/internal/bus"
@@ -27,10 +28,62 @@ func ScoreAndRotate(ctx context.Context, st store.Store, b bus.Bus, c config.Con
 	if err != nil {
 		return scores, nil, err
 	}
-	rules := rotation.FromConfig(c)
-	done, err := rotation.Apply(ctx, st, rules.Decide(wallets, rotation.Index(scores), now), now)
+	rules, ix := rotation.FromConfig(c), rotation.Index(scores)
+	holds, err := advanceHoldouts(ctx, &sc, c, rules, wallets, ix, now)
+	if err != nil {
+		return scores, nil, err
+	}
+	if err := rotation.SaveHoldouts(ctx, st, holds); err != nil {
+		return scores, nil, err
+	}
+	done, err := rotation.Apply(ctx, st, rules.Decide(wallets, ix, holds, now), now)
 	EmitRotations(ctx, b, "scorer", done, now)
 	return scores, done, err
+}
+
+// advanceHoldouts moves every wallet's forward test one step and checks it for drift.
+func advanceHoldouts(ctx context.Context, sc *score.Scorer, c config.Config, rules rotation.Rules, wallets []model.Wallet, ix rotation.ScoreIndex, now time.Time) (map[string]rotation.Holdout, error) {
+	old, err := rotation.LoadHoldouts(ctx, sc.Store)
+	if err != nil {
+		return nil, err
+	}
+	holds := map[string]rotation.Holdout{}
+	for _, w := range wallets {
+		if w.Status == model.StatusDropped {
+			continue
+		}
+		h := old[w.Address]
+		// Demoted by us or by the executor: the old pass no longer counts.
+		if w.Status != model.StatusLive && strings.HasPrefix(w.Reason, "demoted:") && h.StartedAt.Before(w.StatusAt) && h.FailedAt.Before(w.StatusAt) {
+			h = h.Fail(w.Reason, w.StatusAt)
+		}
+		s14, _ := ix.Get(w.Address, rules.DelayS, 14)
+		s30, _ := ix.Get(w.Address, rules.DelayS, 30)
+		var fwd model.Score
+		why := ""
+		if w.Status == model.StatusLive || h.Running() || h.Passed() || rules.ScreenBlock(s14, s30) == "" {
+			book, err := sc.Load(ctx, w.Address, now)
+			if err != nil {
+				return nil, err
+			}
+			if why, err = drift(ctx, sc.Store, w, book, c, now); err != nil {
+				return nil, err
+			}
+			if h.Running() {
+				f := book.Between(rules.DelayS, h.StartedAt, now)
+				fwd = score.Compute(w.Address, rules.DelayS, 14, now, f.Positions, f.Outcomes, sc.P)
+			}
+		}
+		next := rules.Advance(h, s14, s30, fwd, why, now)
+		if next == (rotation.Holdout{}) {
+			continue
+		}
+		if next != old[w.Address] {
+			slog.Info("holdout", "wallet", w.Address, "started", next.StartedAt, "passed", next.Passed(), "reason", next.Reason, "drift", next.Drift)
+		}
+		holds[w.Address] = next
+	}
+	return holds, nil
 }
 
 // EmitRotations publishes rotation events (dashboard + Telegram).
