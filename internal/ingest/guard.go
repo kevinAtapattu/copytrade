@@ -95,7 +95,8 @@ func (in *Ingestor) countMessage(t model.Trade) (pause, warn, spam bool) {
 			in.g.walletDay = map[string]int{}
 		}
 		in.g.walletDay[t.Trader]++
-		if in.g.walletDay[t.Trader] > max {
+		// Never while the executor holds a copy of it: we need its sells to exit.
+		if in.g.walletDay[t.Trader] > max && !in.copied[t.Trader] {
 			spam = true
 			delete(in.tracked, t.Trader)
 		}
@@ -105,17 +106,15 @@ func (in *Ingestor) countMessage(t model.Trade) (pause, warn, spam bool) {
 
 // pauseAll stops all spending (budget hit) by closing the source connection, so the
 // cap holds no matter how PumpPortal treats unsubscribe requests. Token price reads
-// stop too. Tracked/watch state is kept so resume can restore it.
+// stop too, except for tokens the executor holds. Tracked/watch state is kept so
+// resume can restore it.
 func (in *Ingestor) pauseAll(ctx context.Context) {
 	in.mu.Lock()
-	tokens := keys(in.watch)
 	resume := in.g.day.Add(24 * time.Hour)
 	used, budget := in.g.today, in.Guard.DailyBudget
 	in.mu.Unlock()
 	in.Src.Pause()
-	if len(tokens) > 0 {
-		in.Tokens.UnsubscribeTokens(tokens)
-	}
+	in.syncMarks()
 	msg := fmt.Sprintf("daily message budget hit (%d/%d, ~%.4f SOL). All subscriptions paused until %s UTC.",
 		used, budget, float64(used)/10000*0.01, resume.Format("Jan 2 15:04"))
 	slog.Warn(msg)
@@ -134,7 +133,6 @@ func (in *Ingestor) resumeIfNewDay(ctx context.Context, now time.Time) {
 	wasPaused := in.g.paused
 	in.g.paused = false
 	accounts := keys(in.tracked)
-	tokens := keys(in.watch)
 	in.mu.Unlock()
 	if !wasPaused {
 		return
@@ -142,9 +140,7 @@ func (in *Ingestor) resumeIfNewDay(ctx context.Context, now time.Time) {
 	if len(accounts) > 0 {
 		in.Src.SubscribeAccounts(accounts) // no-op for ones still in the desired set
 	}
-	if len(tokens) > 0 {
-		in.Tokens.SubscribeTokens(tokens)
-	}
+	in.syncMarks()
 	in.Src.Resume() // one fresh connection, every subscription re-sent
 	in.emit(ctx, "info", "new UTC day: message budget reset, subscriptions resumed")
 }

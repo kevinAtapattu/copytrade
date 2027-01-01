@@ -86,6 +86,7 @@ func main() {
 		}()
 		slog.Info("wallet trades from Helius logsSubscribe; PumpPortal for migrations only")
 	}
+	in.StaleAfter = max(5*time.Minute, 3*a.Cfg.MarkInterval)
 	var snap *snapshot.Snapshotter
 	var rpc *solana.RPC
 	switch a.Cfg.DataMode {
@@ -94,7 +95,7 @@ func main() {
 		rpc.RPS = a.Cfg.RPCRPS
 		snap = snapshot.New(snapshot.RPCReader{RPC: rpc}, a.Bus, a.Store, model.Delays, a.Cfg.MarkInterval)
 		snap.Accounts = rpc // graduated tokens: price from their PumpSwap pool
-		snap.SkipMarks = func() bool {
+		in.Capped = func() bool {
 			today, _ := rpc.Calls()
 			return a.Cfg.RPCDailyMax > 0 && today >= a.Cfg.RPCDailyMax
 		}

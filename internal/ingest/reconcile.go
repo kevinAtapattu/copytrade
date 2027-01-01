@@ -61,7 +61,30 @@ func ata(owner, mint, program string) (string, error) {
 	return base58.Encode(a), nil
 }
 
-type pair struct{ wallet, mint string }
+// Pair is a wallet and a token it may hold.
+type Pair struct{ Wallet, Mint string }
+
+// HoldsAny reports, for up to 50 pairs in one request, whether the wallet's standard
+// account for the token (either token program) has a balance. False still needs
+// OwnerTokenBalance to rule out other accounts.
+func HoldsAny(ctx context.Context, b BalanceReader, pairs []Pair) ([]bool, error) {
+	var addrs []string
+	for _, p := range pairs {
+		for _, prog := range tokenPrograms {
+			a, _ := ata(p.Wallet, p.Mint, prog)
+			addrs = append(addrs, a)
+		}
+	}
+	datas, err := b.GetMultipleAccounts(ctx, addrs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bool, len(pairs))
+	for i := range pairs {
+		out[i] = amount(datas[2*i]) > 0 || amount(datas[2*i+1]) > 0
+	}
+	return out, nil
+}
 
 // Check runs one pass. Cost: one getMultipleAccounts per 50 open wallet+token
 // pairs, plus one getTokenAccountsByOwner per pair that looks empty.
@@ -81,10 +104,10 @@ func (r *Reconciler) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	seen := map[pair]bool{}
-	var pairs []pair
+	seen := map[Pair]bool{}
+	var pairs []Pair
 	add := func(w, m string, opened time.Time) {
-		p := pair{w, m}
+		p := Pair{w, m}
 		if seen[p] || now.Sub(opened) < r.MinAge {
 			return
 		}
@@ -94,32 +117,25 @@ func (r *Reconciler) Check(ctx context.Context) error {
 		seen[p] = true
 		pairs = append(pairs, p)
 	}
-	for _, p := range sims {
+	for _, p := range lives { // first: an RPC error stops the pass
 		add(p.Wallet, p.Mint, p.OpenedAt)
 	}
-	for _, p := range lives {
+	for _, p := range sims {
 		add(p.Wallet, p.Mint, p.OpenedAt)
 	}
 	for i := 0; i < len(pairs); i += 50 { // 2 accounts each, 100 per request
 		batch := pairs[i:min(i+50, len(pairs))]
-		var addrs []string
-		for _, p := range batch {
-			for _, prog := range tokenPrograms {
-				a, _ := ata(p.wallet, p.mint, prog)
-				addrs = append(addrs, a)
-			}
-		}
-		datas, err := r.Balances.GetMultipleAccounts(ctx, addrs)
+		held, err := HoldsAny(ctx, r.Balances, batch)
 		r.Checks.Add(1)
 		if err != nil {
 			return err
 		}
 		for k, p := range batch {
-			if amount(datas[2*k]) > 0 || amount(datas[2*k+1]) > 0 {
+			if held[k] {
 				continue // still holding
 			}
 			// Empty or closed at the usual address: confirm across all its token accounts.
-			bal, _, err := r.Balances.OwnerTokenBalance(ctx, p.wallet, p.mint)
+			bal, _, err := r.Balances.OwnerTokenBalance(ctx, p.Wallet, p.Mint)
 			r.Checks.Add(1)
 			if err != nil || bal > Dust {
 				continue
@@ -130,19 +146,19 @@ func (r *Reconciler) Check(ctx context.Context) error {
 	return nil
 }
 
-func (r *Reconciler) exit(ctx context.Context, p pair, now time.Time) {
-	tok, _, _ := r.Store.GetToken(ctx, p.mint)
+func (r *Reconciler) exit(ctx context.Context, p Pair, now time.Time) {
+	tok, _, _ := r.Store.GetToken(ctx, p.Mint)
 	t := model.Trade{
-		Signature: fmt.Sprintf("%s%s:%s:%d", SignaturePrefix, p.wallet, p.mint, now.Unix()),
-		Mint:      p.mint, Trader: p.wallet, Side: model.SideSell, NewTokenBalance: 0,
+		Signature: fmt.Sprintf("%s%s:%s:%d", SignaturePrefix, p.Wallet, p.Mint, now.Unix()),
+		Mint:      p.Mint, Trader: p.Wallet, Side: model.SideSell, NewTokenBalance: 0,
 		VSol: tok.VSol, VTokens: tok.VTokens, Pool: tok.Pool, BondingCurveKey: tok.CurveKey, ReceivedAt: now.UTC(),
 	}
 	if t.Pool == "" {
 		t.Pool = "pump"
 	}
-	r.sent[p.wallet+"|"+p.mint] = now
+	r.sent[p.Wallet+"|"+p.Mint] = now
 	r.Exits.Add(1)
-	slog.Info("exit check: wallet no longer holds the token, closing copies", "wallet", p.wallet, "mint", p.mint)
+	slog.Info("exit check: wallet no longer holds the token, closing copies", "wallet", p.Wallet, "mint", p.Mint)
 	r.In.HandleTrade(ctx, t)
 }
 

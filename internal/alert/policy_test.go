@@ -12,6 +12,11 @@ import (
 
 func TestClassify(t *testing.T) {
 	now := []model.Event{
+		{Kind: "error", Service: "executor", Message: "[live] buy M may have landed"},
+		{Kind: "error", Service: "executor", Message: "buys paused: an order we sent is not explained"},
+		{Kind: "info", Message: "[LIVE] holdings mismatch: token"},
+		{Kind: "info", Message: "stale price: token"},
+		{Kind: "info", Message: "stale wallet feed: down"},
 		{Kind: "info", Message: "[paper] buy X rejected: daily loss limit hit (-80.00 USD)"},
 		{Kind: "info", Message: "kill switch on"},
 	}

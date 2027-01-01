@@ -53,13 +53,24 @@ type Ingestor struct {
 	// TrackPaused keeps paused wallets tracked and copied. Set when the source is
 	// not billed per message (Helius), so a pause is only a label.
 	TrackPaused bool
+	// Capped, if set and returning true, means today's price-read budget is spent:
+	// only tokens the executor holds keep their price reads.
+	Capped func() bool
+	// StaleAfter: how long an open copy may go without a price, or without the wallet
+	// feed, before CheckLive alerts. 0 = off.
+	StaleAfter time.Duration
 
 	mu      sync.Mutex
 	tracked map[string]bool
 	watch   map[string]*watch
-	seen    *dedupe
-	rate    rateWindow
-	g       guardState
+	marked  map[string]bool // tokens currently subscribed on Tokens
+	// Mints and wallets of the executor's open copies, as of the last reload that could read them.
+	held, copied map[string]bool
+	downSince    time.Time            // wallet feed disconnected since (CheckLive)
+	alerted      map[string]time.Time // stale alert -> last sent (CheckLive)
+	seen         *dedupe
+	rate         rateWindow
+	g            guardState
 }
 
 type watch struct {
@@ -71,7 +82,7 @@ type watch struct {
 func New(src source.Source, st store.Store, b bus.Bus, cooldown, maxWatch time.Duration) *Ingestor {
 	return &Ingestor{
 		Src: src, Tokens: src, Store: st, Bus: b, Cooldown: max(cooldown, MinCooldown), MaxWatch: maxWatch,
-		tracked: map[string]bool{}, watch: map[string]*watch{}, seen: newDedupe(50000),
+		tracked: map[string]bool{}, watch: map[string]*watch{}, marked: map[string]bool{}, seen: newDedupe(50000),
 	}
 }
 
@@ -95,15 +106,24 @@ func (in *Ingestor) ReloadWallets(ctx context.Context) error {
 		}
 	}
 	// Keep watching a wallet while the executor holds one of its copies, even if it
-	// was demoted or dropped meanwhile: we still need its sells to exit.
-	if ps, err := in.Store.ListLivePositions(ctx, store.LiveFilter{OpenOnly: true}); err == nil {
+	// was demoted or dropped meanwhile: we still need its sells to exit. Same for the
+	// token's price (stop loss), however old the copy is.
+	ps, err := in.Store.ListLivePositions(ctx, store.LiveFilter{Mode: "live", OpenOnly: true})
+	in.mu.Lock()
+	if err == nil {
+		in.held, in.copied = map[string]bool{}, map[string]bool{}
 		for _, p := range ps {
-			want[p.Wallet] = true
+			in.held[p.Mint], in.copied[p.Wallet] = true, true
+			if in.watch[p.Mint] == nil {
+				in.watch[p.Mint] = &watch{since: now(), holders: map[string]float64{}, unsubAt: now().Add(in.Cooldown)}
+			}
 		}
 	} else {
-		slog.Warn("open copies for watch list", "err", err)
+		slog.Warn("open copies for watch list, keeping the last known ones", "err", err)
 	}
-	in.mu.Lock()
+	for w := range in.copied {
+		want[w] = true
+	}
 	var add, remove []string
 	for a := range want {
 		if !in.tracked[a] {
@@ -126,7 +146,35 @@ func (in *Ingestor) ReloadWallets(ctx context.Context) error {
 		in.Src.UnsubscribeAccounts(remove)
 		slog.Info("unsubscribed accounts", "n", len(remove))
 	}
+	in.syncMarks()
 	return nil
+}
+
+// syncMarks makes the token subscriptions match the watch list. While the message
+// or price-read budget is spent, only tokens the executor holds stay on.
+func (in *Ingestor) syncMarks() {
+	capped := in.Capped != nil && in.Capped()
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	var add, drop []string
+	for m := range in.watch {
+		if !in.marked[m] && (in.held[m] || !capped && !in.g.paused) {
+			in.marked[m] = true
+			add = append(add, m)
+		}
+	}
+	for m := range in.marked {
+		if in.watch[m] == nil || !in.held[m] && (capped || in.g.paused) {
+			delete(in.marked, m)
+			drop = append(drop, m)
+		}
+	}
+	if len(add) > 0 {
+		in.Tokens.SubscribeTokens(add)
+	}
+	if len(drop) > 0 {
+		in.Tokens.UnsubscribeTokens(drop)
+	}
 }
 
 // RestoreWatches re-subscribes tokens that tracked wallets still held when we last
@@ -138,7 +186,7 @@ func (in *Ingestor) RestoreWatches(ctx context.Context, now time.Time) error {
 		wallets = append(wallets, w)
 	}
 	in.mu.Unlock()
-	var mints []string
+	n := 0
 	for _, w := range wallets {
 		trades, err := in.Store.ListTargetTrades(ctx, store.TradeFilter{Wallet: w, Since: now.Add(-in.MaxWatch)})
 		if err != nil {
@@ -158,18 +206,16 @@ func (in *Ingestor) RestoreWatches(ctx context.Context, now time.Time) error {
 			if !ok {
 				wt = &watch{since: t.ReceivedAt, holders: map[string]float64{}}
 				in.watch[t.Mint] = wt
-				mints = append(mints, t.Mint)
+				n++
 			}
 			wt.holders[w] = t.NewTokenBalance
+			wt.unsubAt = time.Time{}
 			in.mu.Unlock()
 		}
 	}
-	in.mu.Lock()
-	paused := in.g.paused
-	in.mu.Unlock()
-	if len(mints) > 0 && !paused {
-		in.Tokens.SubscribeTokens(mints)
-		slog.Info("restored token subscriptions", "n", len(mints))
+	if n > 0 {
+		in.syncMarks()
+		slog.Info("restored token watches", "n", n)
 	}
 	return nil
 }
@@ -199,7 +245,7 @@ func (in *Ingestor) HandleTrade(ctx context.Context, t model.Trade) {
 	t.IsTarget = in.tracked[t.Trader] || strings.HasPrefix(t.Signature, SignaturePrefix)
 	var subscribe bool
 	if t.IsTarget {
-		subscribe = in.trackHolding(t) && !in.g.paused
+		subscribe = in.trackHolding(t)
 	}
 	in.mu.Unlock()
 
@@ -214,7 +260,7 @@ func (in *Ingestor) HandleTrade(ctx context.Context, t model.Trade) {
 		cancel()
 	}
 	if subscribe {
-		in.Tokens.SubscribeTokens([]string{t.Mint})
+		in.syncMarks()
 	}
 	if _, err := in.Store.InsertTokenTrade(ctx, t); err != nil {
 		slog.Warn("insert token trade", "err", err)
@@ -268,26 +314,22 @@ func (in *Ingestor) trackHolding(t model.Trade) bool {
 }
 
 // Tick unsubscribes tokens whose tracked holders have exited (after cooldown) or
-// that we have watched longer than MaxWatch.
+// that we have watched longer than MaxWatch. Tokens the executor holds stay.
 func (in *Ingestor) Tick(now time.Time) {
 	in.resumeIfNewDay(context.Background(), now)
 	in.mu.Lock()
-	var drop []string
 	for mint, w := range in.watch {
 		expired := !w.unsubAt.IsZero() && !now.Before(w.unsubAt)
 		tooOld := in.MaxWatch > 0 && now.Sub(w.since) > in.MaxWatch
-		if expired || tooOld {
-			drop = append(drop, mint)
+		if (expired || tooOld) && !in.held[mint] {
 			delete(in.watch, mint)
 		}
 	}
 	in.mu.Unlock()
-	if len(drop) > 0 {
-		in.Tokens.UnsubscribeTokens(drop)
-	}
+	in.syncMarks()
 }
 
-// Watched returns the number of tokens currently subscribed by the ingestor.
+// Watched returns the number of tokens on the watch list.
 func (in *Ingestor) Watched() int {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -332,6 +374,7 @@ func (in *Ingestor) Run(ctx context.Context, reload time.Duration) error {
 				if err := in.ReloadWallets(ctx); err != nil {
 					slog.Warn("reload wallets", "err", err)
 				}
+				in.CheckLive(ctx, time.Now())
 			case now := <-tt.C:
 				in.Tick(now)
 			}

@@ -30,11 +30,21 @@ func Classify(ev model.Event) Decision {
 	if ev.Kind == "error" && ev.Service == "executor" && dataString(ev, "side") == model.SideSell && dataString(ev, "status") == "failed" {
 		return Decision{Now: true, Key: "sellfail:" + dataString(ev, "mint"), Window: 15 * time.Minute}
 	}
+	if ev.Kind == "error" && ev.Service == "executor" &&
+		(strings.Contains(ev.Message, "may have landed") || strings.Contains(ev.Message, "an order we sent is not explained")) {
+		return Decision{Now: true}
+	}
 	if ev.Kind != "info" {
 		return Decision{}
 	}
 	m := strings.ToLower(ev.Message)
 	switch {
+	case strings.Contains(m, "holdings mismatch"):
+		return Decision{Now: true, Key: "holdings", Window: time.Hour}
+	case strings.Contains(m, "stale price"):
+		return Decision{Now: true, Key: "stale:" + dataString(ev, "mint"), Window: 50 * time.Minute}
+	case strings.Contains(m, "stale wallet feed"):
+		return Decision{Now: true, Key: "stalefeed", Window: 50 * time.Minute}
 	case strings.Contains(m, "kill switch"):
 		return Decision{Now: true, Key: "kill", Window: 24 * time.Hour}
 	case strings.Contains(m, "daily loss limit hit"):
