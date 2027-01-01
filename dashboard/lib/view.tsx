@@ -6,13 +6,14 @@ import { useApi } from "@/lib/api";
 // trades live). "all": everything we watch, paper copies included.
 export type View = "real" | "all";
 // ready: the executor's mode is known, so pages don't flash the wrong view.
-type Ctx = { view: View; setView: (v: View) => void; live: boolean; ready: boolean };
-const ViewContext = createContext<Ctx>({ view: "all", setView: () => {}, live: false, ready: false });
+// error: why it isn't, when the API can't be reached.
+type Ctx = { view: View; setView: (v: View) => void; live: boolean; ready: boolean; error: string | null };
+const ViewContext = createContext<Ctx>({ view: "all", setView: () => {}, live: false, ready: false, error: null });
 
 type Health = { services?: { executor?: { data?: { mode?: string } } } };
 
 export function ViewProvider({ children }: { children: React.ReactNode }) {
-  const { data } = useApi<Health>("health", 30000);
+  const { data, error } = useApi<Health>("health", 30000);
   const live = data?.services?.executor?.data?.mode === "live";
   const [picked, setPicked] = useState<View | null>(null);
   useEffect(() => {
@@ -26,7 +27,7 @@ export function ViewProvider({ children }: { children: React.ReactNode }) {
     try { localStorage.setItem("view", v); } catch { /* not remembered, still applied */ }
   };
   const view: View = live ? (picked ?? "real") : "all";
-  return <ViewContext.Provider value={{ view, setView, live, ready: data != null }}>{children}</ViewContext.Provider>;
+  return <ViewContext.Provider value={{ view, setView, live, ready: data != null, error }}>{children}</ViewContext.Provider>;
 }
 
 export const useView = () => useContext(ViewContext);
