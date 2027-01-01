@@ -496,11 +496,13 @@ func (h *Helius) convert(ctx context.Context, n note) []model.Trade {
 	}
 	trades, truncated := TradesFromLogs(n.sig, n.wallet, n.logs, n.at)
 	amm := pumpswap.EventsFromLogs(n.logs)
-	if (truncated || pumpswap.Mentions(n.logs) && len(amm) == 0) && h.Chain != nil {
+	if (truncated || solana.Routed(n.logs) || pumpswap.Mentions(n.logs) && len(amm) == 0) && h.Chain != nil {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		tx, err := h.Chain.GetTxEvents(cctx, n.sig)
 		cancel()
-		if err == nil && !tx.Failed {
+		if err != nil {
+			h.setErr("transaction lookup failed; may have dropped a trade")
+		} else if !tx.Failed {
 			trades = tradesFromEvents(n.sig, n.wallet, history.EventsFromTx(tx), n.at)
 			amm = pumpswap.EventsFromTx(tx)
 		}

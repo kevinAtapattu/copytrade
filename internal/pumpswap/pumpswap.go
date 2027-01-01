@@ -129,6 +129,9 @@ func EventsFromTx(tx solana.TxEvents) []Event {
 			out = append(out, e)
 		}
 	}
+	for i := range out {
+		out[i].User = tx.Trader(out[i].User)
+	}
 	return out
 }
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,12 +370,33 @@ func (r *RPC) OwnerTokenAccounts(ctx context.Context, owner, mint string) (map[s
 // log lines and inner-instruction data (where emit_cpi events live).
 type TxEvents struct {
 	Signature string
+	Signer    string // the fee payer
 	BlockTime time.Time
 	Logs      []string
 	InnerData [][]byte
 	// InnerPrograms[i] is the program that ran InnerData[i] (same length when known).
 	InnerPrograms []string
 	Failed        bool
+}
+
+// The DFlow router trades through one account of its own, so pool events name that
+// account as the user and not the wallet that signed.
+const (
+	dflowProgram = "proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u"
+	DFlowUser    = "ARu4n5mFdZogZAravu7CcizaojWnS6oqka37gdLT5SZn"
+)
+
+// Trader is the wallet behind an event's user.
+func (ev TxEvents) Trader(user string) string {
+	if user == DFlowUser && ev.Signer != "" {
+		return ev.Signer
+	}
+	return user
+}
+
+// Routed reports whether DFlow ran, so the logs alone can't tell whose trade it was.
+func Routed(logs []string) bool {
+	return slices.ContainsFunc(logs, func(l string) bool { return strings.Contains(l, dflowProgram) })
 }
 
 func (r *RPC) GetTxEvents(ctx context.Context, sig string) (TxEvents, error) {

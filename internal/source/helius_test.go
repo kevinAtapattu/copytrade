@@ -453,3 +453,18 @@ func TestNonSOLCurveTradesRecordQuoteAmount(t *testing.T) {
 		t.Fatalf("SOL event %+v", evs)
 	}
 }
+
+// A DFlow trade names the router's account as its user; the signer made it.
+func TestRoutedTradeBelongsToSigner(t *testing.T) {
+	buy := history.Event{Mint: hMint, User: solana.DFlowUser, IsBuy: true, SolAmount: 1.5, TokenAmount: 40e6, VSol: 40, VTokens: 800e6}
+	logs := append([]string{"Program proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u invoke [1]"}, pumpLogs(buy)...)
+	h := NewHelius("", fakeChain{after: map[string]float64{"R": 40e6, "X": 40e6}, txs: map[string]solana.TxEvents{
+		"R": {Signature: "R", Signer: hWallet, Logs: logs}, "X": {Signature: "X", Signer: "someone", Logs: logs}}}, 0)
+	got := h.convert(context.Background(), note{wallet: hWallet, sig: "R", logs: logs, at: time.Now()})
+	if len(got) != 1 || got[0].Trader != hWallet || got[0].SolAmount != 1.5 {
+		t.Fatalf("routed trade %+v", got)
+	}
+	if got := h.convert(context.Background(), note{wallet: hWallet, sig: "X", logs: logs, at: time.Now()}); len(got) != 0 {
+		t.Fatalf("someone else's trade %+v", got)
+	}
+}

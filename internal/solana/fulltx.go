@@ -80,6 +80,9 @@ func (tx *FullTx) Events() (TxEvents, error) {
 	}
 	ev := TxEvents{Signature: tx.Signature(), BlockTime: time.Unix(tx.BlockTime, 0).UTC(), Logs: tx.Meta.LogMessages, Failed: tx.Meta.Err != nil}
 	keys := tx.keys()
+	if len(keys) > 0 {
+		ev.Signer = keys[0]
+	}
 	for _, ii := range tx.Meta.InnerInstructions {
 		for _, in := range ii.Instructions {
 			if b, err := base58.Decode(in.Data); err == nil {

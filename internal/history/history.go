@@ -135,6 +135,7 @@ func EventsFromTx(tx solana.TxEvents) []Event {
 			if err != nil {
 				continue
 			}
+			ev.User = tx.Trader(ev.User)
 			k := fmt.Sprintf("%s|%v|%v|%v|%d", ev.User, ev.SolAmount, ev.TokenAmount, ev.IsBuy, ev.Timestamp)
 			if !seen[k] { // the same event can appear in both logs and inner instructions
 				seen[k] = true
