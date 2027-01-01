@@ -203,7 +203,7 @@ func TestPostgresScoreEvidence(t *testing.T) {
 	if _, err := pg.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := model.Score{Wallet: "w", DelayS: 2, WindowDays: 14, ComputedAt: t0, DistinctDays: 7, PnlExBestDayUSD: 4.5, LowerROI: -1.25, StaleMarks: 2}
+	s := model.Score{Wallet: "w", DelayS: 2, WindowDays: 14, ComputedAt: t0, DistinctDays: 7, PnlExBestDayUSD: 4.5, LowerROI: -1.25, StaleMarks: 2, HistoryPnLSol: -0.5, HistoryDays: 3, HistoryWins: 4, HistoryLosses: 5, HistoryGaps: 6, HistoryPartial: true, HistoryScore: -2, CopyScore: 1}
 	if err := pg.InsertScores(ctx, []model.Score{s}); err != nil {
 		t.Fatal(err)
 	}
