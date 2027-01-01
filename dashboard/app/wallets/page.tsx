@@ -1,10 +1,13 @@
 "use client";
 import Link from "next/link";
 import { useState } from "react";
-import { Col, Err, Seg, Table } from "@/components/ui";
-import { CompareSummary, Score, Wallet, apiSend, useApi } from "@/lib/api";
+import { Confirm, Freshness, Notice, useStale } from "@/app/executor/parts";
+import { Col, Seg, Table } from "@/components/ui";
+import { CompareSummary, Score, Wallet, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, short, spct, usd } from "@/lib/format";
 import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
+import { MakeLive } from "./MakeLive";
+import { useWalletActions } from "./useWalletActions";
 
 type Row = Wallet & { scores: Record<string, Record<string, Score>>; open_positions: number; compare?: CompareSummary; trades_24h: number; quiet?: boolean };
 
@@ -14,15 +17,15 @@ export default function WalletsPage() {
   const [win, setWin] = useState(14);
   const [showDropped, setShowDropped] = useState(false);
   const [more, setMore] = useState(false);
-  const { data, error, reload, loading } = useApi<Row[]>(`wallets${showDropped ? "?dropped=1" : ""}`);
+  const { data, error, updatedAt, reload, loading } = useApi<Row[]>(`wallets${showDropped ? "?dropped=1" : ""}`);
   const [addr, setAddr] = useState("");
   const [label, setLabel] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+  const stale = useStale(updatedAt, error, 60000);
+  const { busy, problems, dismiss, done, clearDone, setStatus, remove, add } = useWalletActions(reload);
+  const [ask, setAsk] = useState<{ row: Row; what: "live" | "remove" } | null>(null);
+  const nameOf = (r: Row) => r.label || short(r.address);
 
   const sc = (r: Row) => r.scores?.[String(delay)]?.[String(win)];
-  const act = async (fn: () => Promise<unknown>, ok: string) => {
-    try { await fn(); setMsg(ok); reload(); } catch (e) { setMsg(String((e as Error).message)); }
-  };
   // Ranking: "best" = our avg return per copied token at the selected delay (quality),
   // "active" = their trades in the last 24h, "total" = our total paper PnL (quality x activity).
   const rankVal = (r: Row): number => {
@@ -78,19 +81,21 @@ export default function WalletsPage() {
     { key: "src", label: "Found by", render: (r) => <span className="muted" title={r.reason}>{r.source}</span> },
     { key: "act", label: "", render: (r) => (
       <div className="row nowrap">
-        {(r.status === "bench" || r.status === "paused") && <button className="btn small primary" title="Let the auto-trader copy this wallet (paper until live trading is on)"
-          onClick={() => confirm(`Make ${r.label || short(r.address)} live? The auto-trader will start copying it.`) && act(() => apiSend(`wallets/${r.address}/status`, "POST", { status: "live" }), `${r.label || short(r.address)} is now live`)}>Make live</button>}
-        {r.status === "live" && <button className="btn small" title="Stop the auto-trader copying it; keep watching on paper" onClick={() => act(() => apiSend(`wallets/${r.address}/status`, "POST", { status: "bench" }), `${r.label || short(r.address)} moved back to watching`)}>Stop live</button>}
+        {(r.status === "bench" || r.status === "paused") && <button className="btn small primary" disabled={busy.includes(r.address)} title="See its record, then let the auto-trader copy it"
+          onClick={() => setAsk({ row: r, what: "live" })}>Make live</button>}
+        {r.status === "live" && <button className="btn small" disabled={busy.includes(r.address)} title="Stop the auto-trader copying it; keep watching on paper" onClick={() => setStatus(r.address, nameOf(r), "bench")}>Stop live</button>}
         {r.status !== "dropped"
-          ? <button className="btn small danger" title="Stop tracking this wallet" onClick={() => confirm(`Stop tracking ${r.label || r.address}? You can re-add it later.`) && act(() => apiSend(`wallets/${r.address}`, "DELETE"), `${r.label || short(r.address)} removed`)}>Remove</button>
-          : <button className="btn small" onClick={() => act(() => apiSend(`wallets`, "POST", { address: r.address }), "re-added")}>Re-add</button>}
+          ? <span className="hide-sm"><button className="btn small danger" disabled={busy.includes(r.address)} title="Stop tracking this wallet" onClick={() => setAsk({ row: r, what: "remove" })}>Remove</button></span>
+          : <button className="btn small" disabled={busy.includes(r.address)} onClick={() => add(r.address)}>Re-add</button>}
       </div>
     ) },
   ];
   // Core columns first; the rest behind "More columns" so a new trader isn't buried.
   // Status lives in the section headings (Live / Watching); it's a column only under More columns.
   const core = new Set(["rank", "wallet", "tot", "vs", "win", "t24", "hold", "score", "act"]);
-  const shown = more ? cols : cols.filter((c) => core.has(c.key));
+  // Phones keep the name, our result and the action; the wallet's page has the rest.
+  const phone = new Set(["wallet", "tot", "act"]);
+  const shown = more ? cols : cols.filter((c) => core.has(c.key)).map((c) => ({ ...c, hideSm: !phone.has(c.key) }));
   const live = ranked((data ?? []).filter((r) => r.status === "live"));
   const rest = ranked((data ?? []).filter((r) => r.status !== "live"));
   const rankOf = new Map<string, number>();
@@ -119,8 +124,9 @@ export default function WalletsPage() {
         <label className="check"><input type="checkbox" checked={more} onChange={(e) => setMore(e.target.checked)} /> More columns</label>
         <label className="check"><input type="checkbox" checked={showDropped} onChange={(e) => setShowDropped(e.target.checked)} /> Show removed</label>
       </div>
-      <Err error={error} />
-      {msg && <div className="note" role="status">{msg}</div>}
+      <Freshness {...{ updatedAt, error, stale, reload }} />
+      {Object.entries(problems).map(([k, text]) => <Notice key={k} bad onDismiss={() => dismiss(k)}>{text}</Notice>)}
+      {done && <Notice onDismiss={clearDone}>{done}</Notice>}
       <div className="card" style={{ marginBottom: 14 }}>
         <h3><span className="term" title={help("liveWallet")}>Live</span> ({live.length})</h3>
         <Table rows={live} cols={shown} rowKey={(r) => r.address} loading={loading}
@@ -134,13 +140,23 @@ export default function WalletsPage() {
         <summary>Add a wallet to watch</summary>
         <form className="row" style={{ marginTop: 12 }} onSubmit={(e) => {
           e.preventDefault();
-          act(() => apiSend("wallets", "POST", { address: addr.trim(), label: label.trim() }), `${label.trim() || "Wallet"} added`).then(() => { setAddr(""); setLabel(""); });
+          add(addr.trim(), label.trim()).then((ok) => { if (ok) { setAddr(""); setLabel(""); } });
         }}>
           <input placeholder="Solana wallet address" aria-label="Solana wallet address" value={addr} onChange={(e) => setAddr(e.target.value)} className="grow" required minLength={32} />
           <input placeholder="Name (optional)" aria-label="Name (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
-          <button className="btn primary" type="submit" disabled={!addr.trim()}>Start watching</button>
+          <button className="btn primary" type="submit" disabled={!addr.trim() || busy.includes(addr.trim())}>Start watching</button>
         </form>
       </details>
+      {ask?.what === "live" && (() => {
+        const r = data?.find((x) => x.address === ask.row.address) ?? ask.row;
+        return <MakeLive name={nameOf(r)} s14={r.scores?.["2"]?.["14"]} s30={r.scores?.["2"]?.["30"]} stale={stale}
+          onConfirm={() => setStatus(r.address, nameOf(r), "live")} onClose={() => setAsk(null)} />;
+      })()}
+      {ask?.what === "remove" && (
+        <Confirm title={`Stop tracking ${nameOf(ask.row)}?`} action="Remove" danger onConfirm={() => remove(ask.row.address, nameOf(ask.row))} onClose={() => setAsk(null)}>
+          <p>{ask.row.status === "live" ? "The auto-trader stops copying it too. " : ""}Its history is kept, and you can add it again later.</p>
+        </Confirm>
+      )}
     </>
   );
 }

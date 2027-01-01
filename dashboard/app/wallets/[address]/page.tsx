@@ -3,11 +3,16 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import LineChart, { mergeSeries } from "@/components/LineChart";
+import { Confirm, Facts, Freshness, Notice, useStale } from "@/app/executor/parts";
+import p from "@/app/executor/parts.module.css";
 import { Calendar, DayDetail, MonthGrid, fmtDay, keptHint, monthTotals, useMonth } from "@/components/PnlCalendar";
-import { Err, Seg, Stat, Table } from "@/components/ui";
-import { CompareRow, CompareSummary, Point, Rotation, Score, SimPosition, SimTrade, Trade, Wallet, useApi } from "@/lib/api";
+import { Hero, Seg, Stat, Table } from "@/components/ui";
+import { CompareRow, CompareSummary, Point, Rotation, Score, SimPosition, SimTrade, Trade, Wallet, evidence, useApi } from "@/lib/api";
 import { ago, dur, num, pct, pnlClass, price, short, spct, time, usd } from "@/lib/format";
-import { STATUS_HELP, STATUS_LABEL } from "@/lib/glossary";
+import { STATUS_HELP, STATUS_LABEL, help } from "@/lib/glossary";
+import { Checks, MakeLive } from "../MakeLive";
+import { useWalletActions } from "../useWalletActions";
+import w from "../wallets.module.css";
 
 type Detail = {
   wallet: Wallet; scores: Score[]; score_history: Record<string, Score[]>; equity: Record<string, Point[]>;
@@ -16,40 +21,75 @@ type Detail = {
 };
 
 const DELAYS = [2, 10, 60];
-const COLORS: Record<number, string> = { 2: "var(--series-1)", 10: "var(--series-2)", 60: "var(--series-3)" };
 
 export default function WalletDetail() {
   const { address } = useParams<{ address: string }>();
-  const { data, error } = useApi<Detail>(`wallets/${address}`);
-  const s = (d: number, w: number) => data?.scores?.find((x) => x.delay_s === d && x.window_days === w);
-  const rows = mergeSeries(Object.fromEntries(DELAYS.map((d) => [`d${d}`, data?.equity?.[String(d)]])));
+  const { data, error, updatedAt, reload } = useApi<Detail>(`wallets/${address}`);
+  const stale = useStale(updatedAt, error, 60000);
+  const { busy, problems, dismiss, done, clearDone, setStatus, remove, add } = useWalletActions(reload);
+  const [ask, setAsk] = useState<"live" | "remove" | null>(null);
+  const [delay, setDelay] = useState(2);
+  const s = (d: number, win: number) => data?.scores?.find((x) => x.delay_s === d && x.window_days === win);
+  const rows = mergeSeries({ us: data?.equity?.[String(delay)] });
+  const name = data?.wallet.label || short(address);
+  const status = data?.wallet.status;
+  const working = busy.includes(address);
+  const now = s(delay, 14), ev = evidence(now);
+  const cs = data?.compare_summary, k = String(delay), copied = cs?.copied?.[k] ?? 0;
 
   return (
     <>
-      <div className="page-head">
+      <div className={w.head}>
         <div>
-          <h2>{data?.wallet.label || "Wallet"}</h2>
-          <div className="sub mono addr">{address}</div>
-          <div className="sub">
-            {data && <><span className={`badge ${data.wallet.status === "paused" ? "bench" : data.wallet.status}`} title={STATUS_HELP[data.wallet.status]}>{STATUS_LABEL[data.wallet.status] ?? data.wallet.status}</span> found by {data.wallet.source} · last trade {ago(data.wallet.last_trade_at)}</>}
+          <h2>{data ? name : "Wallet"}</h2>
+          {data && status && <p><span className={`badge ${status === "paused" ? "bench" : status}`} title={STATUS_HELP[status]}>{STATUS_LABEL[status] ?? status}</span> Last trade {ago(data.wallet.last_trade_at)}, found by {data.wallet.source}</p>}
+          <a className="mono addr muted" href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer" title="Open on Solscan">{address}</a>
+        </div>
+        <div className={w.buttons}>
+          {(status === "bench" || status === "paused") && <button type="button" className={`${p.action} ${p.primary}`} disabled={working} onClick={() => setAsk("live")}>{working ? "Working..." : "Make live"}</button>}
+          {status === "live" && <button type="button" className={`${p.action} ${p.danger}`} disabled={working} onClick={() => setStatus(address, name, "bench")}>{working ? "Stopping..." : "Stop live"}</button>}
+          {status === "dropped" && <button type="button" className={p.action} disabled={working} onClick={() => add(address)}>{working ? "Working..." : "Watch again"}</button>}
+          <Link className={p.action} href="/wallets">All wallets</Link>
+        </div>
+      </div>
+      {Object.entries(problems).map(([key, text]) => <Notice key={key} bad onDismiss={() => dismiss(key)}>{text}</Notice>)}
+      {done && <Notice onDismiss={clearDone}>{done}</Notice>}
+      {(stale || error) && <Freshness {...{ updatedAt, error, stale, reload }} />}
+
+      <div className={w.top}>
+        <Hero label="Copying them on paper, last 14 days" value={<span className={pnlClass(now?.pnl_usd)}>{usd(now?.pnl_usd, true)}</span>}>
+          {!stale && !error && <Freshness {...{ updatedAt, error, stale, reload }} />}
+        </Hero>
+        <Seg value={delay} onChange={setDelay} options={DELAYS.map((d) => ({ v: d, label: `+${d}s`, title: help("delay") }))} />
+      </div>
+      <section className={p.section} aria-label="Our result">
+        <div className={w.split}>
+          <Facts rows={[
+            ["Without best trade", <span key="x" className={pnlClass(now?.pnl_ex_best_usd)}>{usd(now?.pnl_ex_best_usd, true)}</span>],
+            ["Without best day", ev ? <span key="d" className={pnlClass(ev.exBestDay)}>{usd(ev.exBestDay, true)}</span> : "Unknown"],
+            ["Copies that won", now?.closed ? `${pct(now.win_rate, 0)} of ${now.closed} closed` : "None closed yet"],
+            ["Worst drop", pct(now?.max_drawdown, 0)],
+            ["Average per token, us", copied ? <span key="u" className={pnlClass(cs!.our_avg_pct[k])}>{spct(cs!.our_avg_pct[k])}</span> : "No copies yet"],
+            ["Average per token, them", copied ? <span key="t" className={pnlClass(cs!.their_same_pct[k])}>{spct(cs!.their_same_pct[k])}</span> : "-"],
+          ]} />
+          <div>
+            <div className={w.label} style={{ marginBottom: 8 }}>Paper profit, last 30 days</div>
+            {data ? <LineChart rows={rows} series={[{ key: "us", label: `+${delay}s`, color: "var(--series-1)" }]} height={240} /> : <div className="empty">{error ? "Not loaded" : "Loading..."}</div>}
           </div>
         </div>
-        <div className="row">
-          <a className="btn" href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer">Solscan</a>
-          <Link className="btn" href="/wallets">All wallets</Link>
-        </div>
-      </div>
-      <Err error={error} />
-      <WalletCalendar address={address} name={data?.wallet.label || short(address)} />
-      <div className="grid stats" style={{ marginTop: 14 }}>
-        {DELAYS.map((d) => (
-          <Stat key={d} label={`Paper PnL, 14 days, +${d}s`} value={usd(s(d, 14)?.pnl_usd, true)} tone={s(d, 14)?.pnl_usd}
-            hint={`score ${num(s(d, 14)?.score)} · ex-best ${usd(s(d, 14)?.pnl_ex_best_usd, true)} · DD ${pct(s(d, 14)?.max_drawdown)}`} />
-        ))}
-        <Stat label="Win rate +2s (14d)" value={pct(s(2, 14)?.win_rate, 0)} hint={`${s(2, 14)?.positions ?? 0} positions, avg hold ${dur(s(2, 14)?.avg_hold_s)}`} />
-      </div>
-      <div className="card" style={{ marginTop: 14 }}>
-        <h3>Them vs us, per token</h3>
+      </section>
+
+      {data && status !== "dropped" && (
+        <section className={`${p.section} ${w.ready}`}>
+          <h3>{status === "live" ? "Does it still deserve to be live?" : "Is it ready to go live?"}</h3>
+          <Checks s14={s(2, 14)} s30={s(2, 30)} />
+        </section>
+      )}
+
+      <WalletCalendar key={delay} address={address} name={name} delay={delay} />
+
+      <details className={`${p.section} ${p.more}`}>
+        <summary>Them vs us, per token</summary>
         <div className="sub" style={{ marginBottom: 10 }}>
           Their return on each token from their own buys and sells, next to our $25 paper copy at each delay (after delay, fees and slippage).
           Open positions are marked at the latest price.
@@ -81,13 +121,9 @@ export default function WalletDetail() {
             },
           })),
         ]} initialSort={{ key: "at", desc: true }} />
-      </div>
-      <div className="card" style={{ marginTop: 14 }}>
-        <h3>Paper profit over time, by copy delay (30 days)</h3>
-        <LineChart rows={rows} series={DELAYS.map((d) => ({ key: `d${d}`, label: `+${d}s`, color: COLORS[d] }))} />
-      </div>
-      <div className="card" style={{ marginTop: 14 }}>
-        <h3>Their trades and our paper copies</h3>
+      </details>
+      <details className={`${p.section} ${p.more}`}>
+        <summary>Their trades and our paper copies</summary>
         <Table rows={data?.trades ?? []} rowKey={(t) => t.signature} empty="No trades seen yet" cols={[
           { key: "at", label: "Time", render: (t) => time(t.received_at) },
           { key: "side", label: "Side", render: (t) => <span className={t.side === "buy" ? "pos" : "neg"}>{t.side}</span> },
@@ -111,58 +147,63 @@ export default function WalletDetail() {
           { key: "sig", label: "Tx", render: (t) => <a className="mono muted" href={`https://solscan.io/tx/${t.signature}`} target="_blank" rel="noreferrer">{short(t.signature)}</a> },
         ]} />
         <div className="sub" style={{ marginTop: 8 }}>Percent = how much worse our all-in price was than theirs (fees + delay + slippage).</div>
-      </div>
-      <div className="grid two" style={{ marginTop: 14 }}>
-        <div className="card">
-          <h3>Our paper positions (30 days)</h3>
-          <Table rows={data?.positions ?? []} rowKey={(p) => p.id} initialSort={{ key: "opened", desc: true }} cols={[
-            { key: "d", label: "Delay", sort: (p) => p.delay_s, render: (p) => `+${p.delay_s}s` },
-            { key: "mint", label: "Token", render: (p) => <span className="mono">{short(p.mint)}</span> },
-            { key: "opened", label: "Opened", sort: (p) => p.opened_at, render: (p) => time(p.opened_at) },
-            { key: "st", label: "Status", render: (p) => p.status },
-            { key: "pnl", label: "Realized", num: true, sort: (p) => (p.proceeds_sol - p.cost_sol) * p.sol_usd,
-              render: (p) => p.status === "open" ? <span className="muted">open</span> :
-                <span className={pnlClass(p.proceeds_sol - p.cost_sol)}>{usd((p.proceeds_sol - p.cost_sol) * p.sol_usd, true)}</span> },
-          ]} />
-        </div>
-        <div className="card">
-          <h3>Status history</h3>
-          <Table rows={data?.rotations ?? []} rowKey={(r) => String(r.id)} empty="No status changes" cols={[
-            { key: "at", label: "When", render: (r) => time(r.at) },
-            { key: "ch", label: "Change", render: (r) => `${STATUS_LABEL[r.from_status] ?? r.from_status} to ${STATUS_LABEL[r.to_status] ?? r.to_status}` },
-            { key: "why", label: "Reason", render: (r) => <span className="muted">{r.reason}</span> },
-          ]} />
-        </div>
-      </div>
+      </details>
+      <details className={`${p.section} ${p.more}`}>
+        <summary>Our paper positions, last 30 days</summary>
+        <Table rows={data?.positions ?? []} rowKey={(p) => p.id} initialSort={{ key: "opened", desc: true }} cols={[
+          { key: "d", label: "Delay", sort: (p) => p.delay_s, render: (p) => `+${p.delay_s}s` },
+          { key: "mint", label: "Token", render: (p) => <span className="mono">{short(p.mint)}</span> },
+          { key: "opened", label: "Opened", sort: (p) => p.opened_at, render: (p) => time(p.opened_at) },
+          { key: "st", label: "Status", render: (p) => p.status },
+          { key: "pnl", label: "Realized", num: true, sort: (p) => (p.proceeds_sol - p.cost_sol) * p.sol_usd,
+            render: (p) => p.status === "open" ? <span className="muted">open</span> :
+              <span className={pnlClass(p.proceeds_sol - p.cost_sol)}>{usd((p.proceeds_sol - p.cost_sol) * p.sol_usd, true)}</span> },
+        ]} />
+      </details>
+      <details className={`${p.section} ${p.more}`}>
+        <summary>Status history</summary>
+        <Table rows={data?.rotations ?? []} rowKey={(r) => String(r.id)} empty="No status changes" cols={[
+          { key: "at", label: "When", render: (r) => time(r.at) },
+          { key: "ch", label: "Change", render: (r) => `${STATUS_LABEL[r.from_status] ?? r.from_status} to ${STATUS_LABEL[r.to_status] ?? r.to_status}` },
+          { key: "why", label: "Reason", render: (r) => <span className="muted">{r.reason}</span> },
+        ]} />
+      </details>
+      {status && status !== "dropped" && (
+        <button type="button" className={`${p.action} ${w.remove}`} disabled={working} onClick={() => setAsk("remove")}>Stop tracking this wallet</button>
+      )}
+
+      {ask === "live" && (
+        <MakeLive name={name} s14={s(2, 14)} s30={s(2, 30)} stale={stale} onConfirm={() => setStatus(address, name, "live")} onClose={() => setAsk(null)} />
+      )}
+      {ask === "remove" && (
+        <Confirm title={`Stop tracking ${name}?`} action="Remove" danger onConfirm={() => remove(address, name)} onClose={() => setAsk(null)}>
+          <p>{status === "live" ? "The auto-trader stops copying it too. " : ""}Its history is kept, and you can add it again later.</p>
+        </Confirm>
+      )}
     </>
   );
 }
 
 // Their day-by-day P&L next to ours, the same numbers the P&L calendar shows for one wallet.
-function WalletCalendar({ address, name }: { address: string; name: string }) {
-  const [delay, setDelay] = useState(2);
+function WalletCalendar({ address, name, delay }: { address: string; name: string; delay: number }) {
   const [sel, setSel] = useState<string | null>(null);
   const q = `calendar?delay=${delay}&wallet=${address}`;
-  const { data, error } = useApi<Calendar>(q, 60000);
-  const { data: detail } = useApi<Calendar>(sel ? `${q}&date=${sel}` : null, 60000);
+  const { data, error, updatedAt, reload } = useApi<Calendar>(q, 60000);
+  const stale = useStale(updatedAt, error, 180000);
+  const { data: detail, error: detailError } = useApi<Calendar>(sel ? `${q}&date=${sel}` : null, 60000);
   const today = data?.today ?? "";
   const month = useMonth(today, data?.days);
   const { us, them, green, best, worst } = monthTotals(month.monthDays);
   const n = month.monthDays.length;
   return (
     <>
-      <div className="card">
-        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
-          <div className="grow">
-            <h3>Daily P&amp;L: them vs us</h3>
-            <div className="sub">
-              <b>Them</b> is what {name}&apos;s own trades made, scaled to $25 a trade. <b>Us</b> is our $25 copy {delay}s late
-              after fees. Counted on the day each copy closed; open copies show up once they close. Click a day for its trades.
-            </div>
-          </div>
-          <Seg value={delay} onChange={(d) => { setDelay(d); setSel(null); }} options={[2, 10, 60].map((d) => ({ v: d, label: `+${d}s` }))} />
+      <section className={p.section}>
+        <h3>Daily P&amp;L: them vs us</h3>
+        <div className="sub" style={{ marginBottom: 12 }}>
+          <b>Them</b> is {name}&apos;s own trades, scaled to $25. <b>Us</b> is our $25 copy {delay}s late, after fees.
+          Only closed copies count. Pick a day for its trades.
         </div>
-        <Err error={error} />
+        {(stale || error) && <Freshness {...{ updatedAt, error, stale, reload }} />}
         {!data ? !error && <div className="empty">Loading...</div> : (
           <>
             <div className="grid stats" style={{ margin: "12px 0" }}>
@@ -174,8 +215,9 @@ function WalletCalendar({ address, name }: { address: string; name: string }) {
             <MonthGrid days={data.days ?? []} today={today} month={month} sel={sel} onSelect={setSel} />
           </>
         )}
-      </div>
-      {sel && <DayDetail key={`${sel}${q}`} date={sel} day={detail?.day} name={() => name} onClose={() => setSel(null)} />}
+      </section>
+      {sel && detailError && <div className={p.section} role="alert">Could not load this day: {detailError}</div>}
+      {sel && (detail || !detailError) && <div className={w.day}><DayDetail key={`${sel}${q}`} date={sel} day={detail?.day} name={() => name} onClose={() => setSel(null)} /></div>}
     </>
   );
 }

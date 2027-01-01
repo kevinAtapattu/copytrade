@@ -1,0 +1,22 @@
+.checks { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
+
+.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.head h2 { margin: 0 0 4px; font-size: 24px; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+.head p { margin: 0 0 4px; color: var(--text-secondary); }
+.buttons { display: flex; gap: 8px; flex-shrink: 0; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.top button { min-height: 44px; }
+.label { color: var(--text-secondary); }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; align-items: center; }
+.ready p { margin: 0 0 12px; color: var(--text-secondary); }
+.day > div { margin: 0 0 16px !important; }
+button.remove { margin: 0 0 16px; color: var(--critical); }
+
+@media (max-width: 760px) {
+  .head { flex-direction: column; align-items: stretch; }
+  .buttons > * { flex: 1; }
+  .top > :last-child { margin-bottom: 20px; }
+  .split { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
