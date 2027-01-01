@@ -34,7 +34,7 @@ func TestPostgres(t *testing.T) {
 	exec("CREATE SCHEMA " + schema)
 	defer exec("DROP SCHEMA " + schema + " CASCADE")
 	exec("SET search_path TO " + schema)
-	for _, name := range []string{"001_init.sql", "005_history_trades.sql"} {
+	for _, name := range []string{"001_init.sql", "005_history_trades.sql", "006_history_coverage.sql"} {
 		b, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -43,8 +43,6 @@ func TestPostgres(t *testing.T) {
 	}
 	exec(`INSERT INTO wallets (address, status, reason) VALUES ('A','dropped','Archived watchlist'), ('B','bench',''), ('L','live',''), ('D','dropped','bad pnl'), ('P','paused','');
 		INSERT INTO target_trades VALUES ('tracked#0','L','M','buy',1,2,2,0.5,0,0,'pump',now())`)
-	exec(CoverageSchema)
-	exec(CoverageSchema) // every run creates the table
 	st := Store{DB: db}
 	if ws, err := st.Wallets(ctx); err != nil || fmt.Sprint(ws) != "[{L live} {B bench} {A archived}]" {
 		t.Fatalf("wallets %v, %v", ws, err)

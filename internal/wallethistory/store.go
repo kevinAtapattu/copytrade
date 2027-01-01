@@ -13,24 +13,6 @@ import (
 // ArchivedReason marks dropped wallets that stay on the watchlist for history only.
 const ArchivedReason = "Archived watchlist"
 
-// CoverageSchema creates the run log. history_trades comes from migration 005; its
-// received_at is the chain's block time here, and on pool 'nonsol' sol_amount is
-// in the quote token, not SOL (see history.Event).
-const CoverageSchema = `
-CREATE TABLE IF NOT EXISTS history_coverage (
-    wallet         TEXT NOT NULL,
-    run_at         TIMESTAMPTZ NOT NULL,
-    requested_from TIMESTAMPTZ NOT NULL,
-    covered_from   TIMESTAMPTZ,
-    complete       BOOLEAN NOT NULL,
-    stop_reason    TEXT NOT NULL DEFAULT '',
-    signatures     INT NOT NULL,
-    trades         INT NOT NULL,
-    tx_errors      INT NOT NULL,
-    rpc_calls      INT NOT NULL,
-    PRIMARY KEY (wallet, run_at)
-);`
-
 // Store reads the wallet list and tracked signatures, and writes only
 // history_trades and history_coverage.
 type Store struct{ DB *pgx.Conn }

@@ -49,9 +49,6 @@ func main() {
 		log.Fatal("database connection failed, check DATABASE_URL") // err can quote the URL
 	}
 	defer db.Close(dbCtx)
-	if _, err := db.Exec(dbCtx, wallethistory.CoverageSchema); err != nil {
-		log.Fatal("create history_coverage: ", err)
-	}
 	st := wallethistory.Store{DB: db}
 	wallets, err := st.Wallets(dbCtx)
 	if err != nil {
