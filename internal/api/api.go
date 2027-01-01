@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/overview", s.overview)
 	m.HandleFunc("GET /api/calendar", s.calendar)
+	m.HandleFunc("GET /api/history", s.history)
 	m.HandleFunc("GET /api/other-coins", s.otherCoins)
 	m.HandleFunc("GET /api/other-coins/copies", s.nonsolCopies)
 	m.HandleFunc("GET /api/wallets", s.wallets)
