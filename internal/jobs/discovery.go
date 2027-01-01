@@ -90,6 +90,9 @@ func FindHits(tok model.Token, trades []model.Trade, tracked map[string]bool, c 
 // ErrBudget is returned by a History that has used its daily allowance.
 var ErrBudget = errors.New("discovery daily RPC budget reached")
 
+// hitMaxAge: early buys older than the 30-day score window say little about a wallet now.
+const hitMaxAge = 30 * 24 * time.Hour
+
 // History supplies a token's trades for discovery. Stream mode reads what we
 // stored; snapshot mode fetches the token's early history from the chain.
 type History interface {
@@ -170,13 +173,16 @@ func Discover(ctx context.Context, st store.Store, b bus.Bus, c config.Config, n
 		}
 	}
 
-	// Repeat names: distinct 5x tokens per wallet across all hits.
+	// Repeat names: distinct 5x tokens per wallet across recent hits.
 	hits, err := st.ListDiscoveryHits(ctx, 0)
 	if err != nil {
 		return res, err
 	}
 	per := map[string][]model.DiscoveryHit{}
 	for _, h := range hits {
+		if now.Sub(h.FoundAt) > hitMaxAge {
+			continue
+		}
 		per[h.Wallet] = append(per[h.Wallet], h)
 	}
 	cands := make([]string, 0, len(per))

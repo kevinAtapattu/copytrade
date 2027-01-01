@@ -99,3 +99,16 @@ func TestDiscoverStopsAtBudgetAndScansNewestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverIgnoresOldHits(t *testing.T) {
+	ctx, st, now := context.Background(), store.NewMemory(), time.Now().UTC()
+	for w, age := range map[string]int{"FRESH": 5, "OLD": 31} {
+		for _, mint := range []string{"A", "B"} {
+			st.InsertDiscoveryHit(ctx, model.DiscoveryHit{Wallet: w, Mint: mint, ExitMult: 3, FoundAt: now.AddDate(0, 0, -age)})
+		}
+	}
+	res, err := Discover(ctx, st, bus.NewMemory(), config.Config{DiscoveryMinHits: 2, DropInactiveDays: 7}, now, nil)
+	if err != nil || len(res.Added) != 1 || res.Added[0] != "FRESH" {
+		t.Fatalf("added %v %v", res.Added, err)
+	}
+}

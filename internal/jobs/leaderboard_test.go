@@ -44,6 +44,13 @@ func TestParseKolscanKeepsSevenDayStats(t *testing.T) {
 	}
 }
 
+func TestWinRateDiscountsSmallSamples(t *testing.T) {
+	few, many := Leader{Wins: 16}, Leader{Wins: 555, Losses: 76}
+	if few.WinRate() >= many.WinRate() || (Leader{}).WinRate() != 0 {
+		t.Fatalf("16-0 %.3f, 555-76 %.3f", few.WinRate(), many.WinRate())
+	}
+}
+
 func TestRefillAddsBestUntriedAndRetriesOldDrops(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemory()

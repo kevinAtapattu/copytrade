@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"sort"
@@ -27,9 +28,16 @@ type Leader struct {
 	Days          int
 }
 
-// WinRate is smoothed toward 50% so 16 wins and 0 losses doesn't outrank 555 and 76.
+// WinRate is the low end of the 95% range for the true win rate (Wilson), so 16
+// wins and 0 losses doesn't outrank 555 and 76.
 func (l Leader) WinRate() float64 {
-	return float64(l.Wins+1) / float64(l.Wins+l.Losses+2)
+	n := float64(l.Wins + l.Losses)
+	if n == 0 {
+		return 0
+	}
+	const z = 1.96
+	p := float64(l.Wins) / n
+	return (p + z*z/(2*n) - z*math.Sqrt(p*(1-p)/n+z*z/(4*n*n))) / (1 + z*z/n)
 }
 
 var kolscanRow = regexp.MustCompile(`\{"wallet_address":"[1-9A-HJ-NP-Za-km-z]{32,44}"[^{}]*\}`)
